@@ -23,6 +23,22 @@ try:
 except ImportError:
     fire = None
 
+def print_question_answer_alignment(questions, answers):
+    print("    -> Question/answer alignment (by position, not verified semantic matches):")
+    if not isinstance(answers, list):
+        print("      [INVALID] LLM output is not a JSON array; no answers can be paired")
+        for index in range(1, len(questions) + 1):
+            print(f"      Q{index}==>[MISSING]")
+        return
+
+    for index in range(len(questions)):
+        if index < len(answers):
+            print(f"      Q{index + 1}==>A{index + 1}")
+        else:
+            print(f"      Q{index + 1}==>[MISSING]")
+    for index in range(len(questions), len(answers)):
+        print(f"      [NO QUESTION]==>A{index + 1}")
+
 def format_error_code_snippet(error):
     traceback_frames = traceback.extract_tb(error.__traceback__)
     if not traceback_frames:
@@ -426,7 +442,8 @@ class CSubmissionGrader:
         strresponse = self.m_cllm.getPromptResponse()
                      
         jsondata = self.m_cllm.parseJSON()
-        while (not isinstance(jsondata, list) or len(jsondata) != nquestions) and reprompt_attempt > 0: 
+        print_question_answer_alignment(strquestions, jsondata)
+        while (not isinstance(jsondata, list) or len(jsondata) < nquestions) and reprompt_attempt > 0: 
             returned_count = len(jsondata) if isinstance(jsondata, list) else "no JSON array"
             print(f"    -> Retrying... ({reprompt_attempt} attempts remaining; received {returned_count}, expected {nquestions})")
             self.m_cllm.setMaxTokens(1000)
@@ -439,6 +456,7 @@ class CSubmissionGrader:
             self.m_cllm.prompt(strnewprompt)
             strresponse = self.m_cllm.getPromptResponse()
             jsondata = self.m_cllm.parseJSON()
+            print_question_answer_alignment(strquestions, jsondata)
             reprompt_attempt -= 1
         # end while
 

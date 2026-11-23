@@ -18,6 +18,9 @@ set "docker.bin=%CBINARIES_HOME%\docker"
 set "git.home=%CBINARIES_HOME%\git"
 set "git.bin=%CBINARIES_HOME%\git"
 
+set "gh.home=%CBINARIES_HOME%\gh"
+set "gh.bin=%gh.home%\gh_2.105.0_windows_amd64\bin"
+
 set "java.home=%CBINARIES_HOME%\java\jdk-24.0.1"
 set "java.bin=%CBINARIES_HOME%\java\jdk-24.0.1\bin"
 

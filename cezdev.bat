@@ -67,6 +67,8 @@ echo.
 :: set "MONITOR_CALLBACK=%CENVIRONMENTS%\cjava\cjava.modified.bat,%CENVIRONMENTS%\cjs\cjs.modified.bat,%CENVIRONMENTS%\cpy\cpy.modified.bat"
 :: start file.monitor.bat "%CCORE%,%CPLATFORM%" "%MONITOR_CALLBACK%"
 
+call path.set.bat %~dp0
+
 ::------------------------------------------------------
 :: Return to CEZDEV home
 ::------------------------------------------------------
