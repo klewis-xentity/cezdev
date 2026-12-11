@@ -2,20 +2,49 @@
 
 # -------------------------------------------------------------------------------------------------------
 # Name: grade_submissions.sh
-# Usage: ./grade_submissions.sh <submission_ids_filename> [meta]
+# Usage: ./grade_submissions.sh <submission_ids_filename> [meta] [port] [model]
 # Output: Grades every submission id listed in the ids file by calling grade_submission.sh for each id.
 # Example: ./grade_submissions.sh submission_ids_test.txt
+#          ./grade_submissions.sh submission_ids_test.txt 11435
+#          ./grade_submissions.sh submission_ids_test.txt 11435 llama3.2:3b
 #          ./grade_submissions.sh submission_ids_test.txt meta
+#          ./grade_submissions.sh submission_ids_test.txt meta 11435
+#          ./grade_submissions.sh submission_ids_test.txt meta 11435 llama3.2:3b
 # -------------------------------------------------------------------------------------------------------
 
 # Ensure at least one argument is provided
 if [ $# -lt 1 ]; then
-  echo "Usage: $0 <submission_ids_filename> [meta]"
+  echo "Usage: $0 <submission_ids_filename> [meta] [port] [model]"
   exit 1
 fi
 
 submission_ids_filename="$1"
-meta_flag="$2"
+meta_flag="${2:-}"
+port="${3:-}"
+model="${4:-}"
+if [ "$#" -gt 4 ]; then
+  echo "[ERROR] Too many arguments."
+  exit 1
+fi
+if [ -n "$meta_flag" ] && [ "$meta_flag" != "meta" ]; then
+  if [ -n "$model" ]; then
+    echo "[ERROR] Too many arguments."
+    exit 1
+  fi
+  model="$port"
+  port="$meta_flag"
+  meta_flag=""
+fi
+port="${port:-${OLLAMA_PORT:-11434}}"
+model="${model:-llama3.1}"
+
+case "$port" in
+  ''|*[!0-9]*) echo "[ERROR] Invalid Ollama port: $port"; exit 1 ;;
+esac
+if [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
+  echo "[ERROR] Invalid Ollama port: $port"
+  exit 1
+fi
 
 # Get the directory of the script and the autograder root
 BASEDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -61,9 +90,9 @@ while IFS= read -r submission_id || [ -n "$submission_id" ]; do
   echo "  [$total] Grading submission ID $submission_id"
   echo "------------------------------------------------------------"
   if [ "$meta_flag" = "meta" ]; then
-    "$BASEDIR/grade_submission.sh" "$submission_id" meta
+    "$BASEDIR/grade_submission.sh" "$submission_id" meta "$port" "$model"
   else
-    "$BASEDIR/grade_submission.sh" "$submission_id"
+    "$BASEDIR/grade_submission.sh" "$submission_id" "" "$port" "$model"
   fi
 
   if [ $? -eq 0 ]; then

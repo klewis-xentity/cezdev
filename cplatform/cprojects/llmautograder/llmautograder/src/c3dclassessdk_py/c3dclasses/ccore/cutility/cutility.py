@@ -257,7 +257,19 @@ def split_text(text, max_chars=8000):
 # name: is_compilable()
 # desc: determines if the javafiles in a given path are compilable
 #----------------------------------------------------------------------
-def is_compilable(directory):
+def is_compilable(directory, results_json="none"):
+    should_write_results = bool(results_json) and str(results_json).lower() != "none"
+    results = {
+        "compile": {
+            "command": "javac *.java",
+            "success": False,
+            "return_code": None,
+            "stdout": "",
+            "stderr": ""
+        },
+        "errors": []
+    }
+
     try:
         # Compile all Java files in the specified directory
         result = subprocess.run(
@@ -265,23 +277,136 @@ def is_compilable(directory):
             cwd=directory,
             shell=True,
             stderr=subprocess.PIPE,
-            stdout=subprocess.PIPE
+            stdout=subprocess.PIPE,
+            text=True
         )
+
+        results["compile"]["return_code"] = result.returncode
+        results["compile"]["stdout"] = result.stdout
+        results["compile"]["stderr"] = result.stderr
+        results["compile"]["success"] = result.returncode == 0
 
         # Check if there was an error in compiling
         if result.returncode != 0:
             print("Compilation failed with error:")
-            print(result.stderr.decode())
+            print(result.stderr)
+            if result.stderr:
+                results["errors"].append(result.stderr)
+            if should_write_results:
+                writeJSONToFilename(results_json, results)
             return False
 
         # the file are compilable
+        if should_write_results:
+            writeJSONToFilename(results_json, results)
         print("Compilation was successfull!")
         return True
 
     except Exception as e:
+        results["errors"].append(str(e))
+        if should_write_results:
+            writeJSONToFilename(results_json, results)
         print(f"An unexpected error occurred: {e}")
         return False
 # end is_compilable()
+
+
+#----------------------------------------------------------------------
+# name: is_testable()
+# desc: compiles java files and runs a test suite class
+#----------------------------------------------------------------------
+def is_testable(sutdir_java, testsuite_java, results_json):
+    results = {
+        "compile": {
+            "command": "javac -d build *.java",
+            "success": False,
+            "return_code": None,
+            "stdout": "",
+            "stderr": ""
+        },
+        "test": {
+            "command": "",
+            "success": False,
+            "return_code": None,
+            "results_csv": "",
+            "errors_txt": ""
+        },
+        "errors": []
+    }
+
+    try:
+        build_dir = os.path.join(sutdir_java, "build")
+        os.makedirs(build_dir, exist_ok=True)
+
+        compile_result = subprocess.run(
+            "javac -d build *.java",
+            cwd=sutdir_java,
+            shell=True,
+            stderr=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True
+        )
+
+        results["compile"]["return_code"] = compile_result.returncode
+        results["compile"]["stdout"] = compile_result.stdout
+        results["compile"]["stderr"] = compile_result.stderr
+        results["compile"]["success"] = compile_result.returncode == 0
+
+        if compile_result.returncode != 0:
+            print("Compilation failed with error:")
+            print(compile_result.stderr)
+            if compile_result.stderr:
+                results["errors"].append(compile_result.stderr)
+            writeJSONToFilename(results_json, results)
+            return False
+
+        testsuite_class = os.path.splitext(os.path.basename(testsuite_java))[0]
+        run_command = f"java -cp build {testsuite_class} > results.csv 2> errors.txt"
+        results["test"]["command"] = run_command
+
+        test_result = subprocess.run(
+            run_command,
+            cwd=sutdir_java,
+            shell=True,
+            stderr=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True
+        )
+
+        results["test"]["return_code"] = test_result.returncode
+        results["test"]["success"] = test_result.returncode == 0
+
+        results_csv_path = os.path.join(sutdir_java, "results.csv")
+        errors_txt_path = os.path.join(sutdir_java, "errors.txt")
+
+        if os.path.exists(results_csv_path):
+            with open(results_csv_path, "r") as infile:
+                results["test"]["results_csv"] = infile.read()
+
+        if os.path.exists(errors_txt_path):
+            with open(errors_txt_path, "r") as infile:
+                results["test"]["errors_txt"] = infile.read()
+
+        if test_result.returncode != 0:
+            print("Test suite execution failed. Check errors.txt for details.")
+            if results["test"]["errors_txt"]:
+                results["errors"].append(results["test"]["errors_txt"])
+            elif test_result.stderr:
+                results["errors"].append(test_result.stderr)
+
+            writeJSONToFilename(results_json, results)
+            return False
+
+        writeJSONToFilename(results_json, results)
+        print("Compilation and test suite execution succeeded.")
+        return True
+
+    except Exception as e:
+        results["errors"].append(str(e))
+        writeJSONToFilename(results_json, results)
+        print(f"An unexpected error occurred: {e}")
+        return False
+# end is_testable()
 
 
 def split_text_into_chunks(text, chunk_size, splitbychar="."):

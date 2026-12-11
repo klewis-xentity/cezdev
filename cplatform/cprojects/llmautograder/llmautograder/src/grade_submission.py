@@ -1,6 +1,7 @@
 #----------------------------------------------------------------------------------------------------
 # file: grade_submission.py
 # desc: designed to utilize an llm to grade a students submission
+# Ollama responses are streamed and assembled before grading.
 # usage: python .\src\grade_submission.py grade_submission C:/Users/klewi/Desktop/cautograder/data/assignment_3/submissions/0 C:/Users/klewi/Desktop/cautograder/data/rubric_questions.txt C:/Users/klewi/Desktop/cautograder/data/assignment_3/template_code
 #----------------------------------------------------------------------------------------------------
 import warnings
@@ -144,6 +145,16 @@ def should_show_cloudflare_reauth_link(error_msg):
     )
 # end should_show_cloudflare_reauth_link()
 
+def normalize_ollama_port(port="11434"):
+    try:
+        port_number = int(str(port).strip())
+    except (TypeError, ValueError):
+        raise ValueError(f"Invalid Ollama port: {port}")
+    if port_number < 1 or port_number > 65535:
+        raise ValueError(f"Invalid Ollama port: {port}")
+    return str(port_number)
+# end normalize_ollama_port()
+
 #----------------------------------------------------------------------------------------------------
 # class: CSubmissionGrader
 # desc: an object designed to grade a submission
@@ -168,7 +179,7 @@ class CSubmissionGrader:
         self.m_strprogramname = os.path.basename(__file__).replace(".py", "")
     # end __init__()
     
-    def create(self, strsubmissionpath, strspecfilename, strtemplatepath="", strmodel="llama3.1"):  
+    def create(self, strsubmissionpath, strspecfilename, strtemplatepath="", strmodel="llama3.1", strport="11434"):
         try:     
             # make some directories to store the rubic input artifacts in
             strhomepath = os.path.dirname(strspecfilename) 
@@ -188,7 +199,10 @@ class CSubmissionGrader:
             self.m_strjsonsubmissioncachepath = strsubmissioncachepath
             self.m_strjsonsubmissionfilename = f"{self.m_strjsonsubmissioncachepath}/{strdirname}.json" 
             self.m_strspecfilename = strspecfilename    
+            strport = normalize_ollama_port(strport)
             self.m_cllm = CLLM()
+            self.m_cllm.api_base = f"http://localhost:{strport}/v1"
+            self.m_cllm.stream = True
             self.m_strmodel = (strmodel or "llama3.1").strip() or "llama3.1"
             self.m_cllm.useOllama(self.m_strmodel)
             self.m_strspec = readTextFromFilename(self.m_strspecfilename)
@@ -203,6 +217,7 @@ class CSubmissionGrader:
             print(f"  Rubric:     {os.path.basename(strspecfilename)}")
             print(f"  Template:   {os.path.basename(strtemplatepath)}")
             print(f"  Model:      {self.m_strmodel}")
+            print(f"  Ollama Port: {strport}")
             return True
         # end try
         except Exception as e:
@@ -599,14 +614,20 @@ class CSubmissionGrader:
 # desc: grade summaries for a submission file
 # usage: python.exe .\CSubmissionGrader\CSubmissionGrader.py grade submissionspath specification.txt templatecodepath
 #----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-def grade_submission(strsubmissionpath, strspecfilename, strtemplatecodepath, strmodel="llama3.1"):
+def grade_submission(strsubmissionpath, strspecfilename, strtemplatecodepath, strmodel="llama3.1", port="11434"):
+    try:
+        strport = normalize_ollama_port(port)
+    except ValueError as e:
+        print(f"[ERROR] {e}")
+        raise SystemExit(1)
     print(f"  Submission path: {strsubmissionpath}")
     print(f"  Rubric path:     {strspecfilename}")
     print(f"  Template path:   {strtemplatecodepath}")
     print(f"  Model:           {strmodel}")
+    print(f"  Ollama port:     {strport}")
     print(f"")
     css = CSubmissionGrader()
-    if css.create(strsubmissionpath, strspecfilename, strtemplatecodepath, strmodel):
+    if css.create(strsubmissionpath, strspecfilename, strtemplatecodepath, strmodel, strport):
         success = css.grade()
         if success:
             print(f"")
@@ -628,14 +649,20 @@ def grade_submission(strsubmissionpath, strspecfilename, strtemplatecodepath, st
 # desc: grade summaries for a submission file
 # usage: python.exe .\CSubmissionGrader\CSubmissionGrader.py grade submissionspath specification.txt templatecodepath
 #----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-def grade_submission_meta_data(strsubmissionpath, strspecfilename, strtemplatecodepath, strmodel="llama3.1"):
+def grade_submission_meta_data(strsubmissionpath, strspecfilename, strtemplatecodepath, strmodel="llama3.1", port="11434"):
+    try:
+        strport = normalize_ollama_port(port)
+    except ValueError as e:
+        print(f"[ERROR] {e}")
+        raise SystemExit(1)
     print(f"  Submission path: {strsubmissionpath}")
     print(f"  Rubric path:     {strspecfilename}")
     print(f"  Template path:   {strtemplatecodepath}")
     print(f"  Model:           {strmodel}")
+    print(f"  Ollama port:     {strport}")
     print(f"")
     css = CSubmissionGrader()
-    if css.create(strsubmissionpath, strspecfilename, strtemplatecodepath, strmodel):
+    if css.create(strsubmissionpath, strspecfilename, strtemplatecodepath, strmodel, strport):
         css.gradeMetaData(0.90)
         print(f"")
         print(f"[OK] Meta data grading completed successfully")
@@ -665,7 +692,7 @@ if __name__ == "__main__":
             print(
                 "Usage: grade_submission.py "
                 "<grade_submission|grade_submission_meta_data> "
-                "<submission_path> <rubric_path> <template_code_path> [model]"
+                "<submission_path> <rubric_path> <template_code_path> [model] [port]"
             )
             sys.exit(1)
         commands[sys.argv[1]](*sys.argv[2:])

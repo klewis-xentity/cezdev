@@ -2,19 +2,48 @@
 
 # -------------------------------------------------------------------------------------------------------
 # Name: grade_submission.sh
-# Usage: grade_submission.sh <submission_id> [meta]
+# Usage: grade_submission.sh <submission_id> [meta] [port] [model]
 # Output: Outputs grading results to a JSON file in the data/grade_submission/<submission_id>/ directory.
 # Example: grade_submission.sh 2
+#          grade_submission.sh 2 11435
+#          grade_submission.sh 2 11435 llama3.2:3b
 #          grade_submission.sh 2 meta
+#          grade_submission.sh 2 meta 11435
+#          grade_submission.sh 2 meta 11435 llama3.2:3b
 # -------------------------------------------------------------------------------------------------------
 
 if [ -z "${1:-}" ]; then
-  echo "Usage: $0 <submission_id> [meta]"
+  echo "Usage: $0 <submission_id> [meta] [port] [model]"
   exit 1
 fi
 
 submission_id="$1"
-meta="$2"
+meta="${2:-}"
+port="${3:-}"
+model="${4:-}"
+if [ "$#" -gt 4 ]; then
+  echo "[ERROR] Too many arguments."
+  exit 1
+fi
+if [ -n "$meta" ] && [ "$meta" != "meta" ]; then
+  if [ -n "$model" ]; then
+    echo "[ERROR] Too many arguments."
+    exit 1
+  fi
+  model="$port"
+  port="$meta"
+  meta=""
+fi
+port="${port:-${OLLAMA_PORT:-11434}}"
+model="${model:-llama3.1}"
+
+case "$port" in
+  ''|*[!0-9]*) echo "[ERROR] Invalid Ollama port: $port"; exit 1 ;;
+esac
+if [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
+  echo "[ERROR] Invalid Ollama port: $port"
+  exit 1
+fi
 
 BASEDIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 AUTOGRADER_DIR="$(CDPATH= cd -- "$BASEDIR/.." && pwd)"
@@ -60,11 +89,11 @@ fi
 if [ "$meta" = "meta" ]; then
   echo "Mode: Meta Data Grading"
   echo
-  "$PYTHON_CMD" "$AUTOGRADER_DIR/src/grade_submission.py" grade_submission_meta_data "$submissions_path" "$rubric_path" "$template_code_path"
+  "$PYTHON_CMD" "$AUTOGRADER_DIR/src/grade_submission.py" grade_submission_meta_data "$submissions_path" "$rubric_path" "$template_code_path" "$model" "$port"
 else
   echo "Mode: Full Submission Grading"
   echo
-  "$PYTHON_CMD" "$AUTOGRADER_DIR/src/grade_submission.py" grade_submission "$submissions_path" "$rubric_path" "$template_code_path"
+  "$PYTHON_CMD" "$AUTOGRADER_DIR/src/grade_submission.py" grade_submission "$submissions_path" "$rubric_path" "$template_code_path" "$model" "$port"
 fi
 
 grade_exit_code=$?

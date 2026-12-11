@@ -37,26 +37,32 @@ if defined PYTHONPATH (
 )
 
 rem Find a usable Python launcher in priority order: pythonx, py, python, then the bundled runtime.
+set "pythoncmd="
+rem Each launcher must actually run; a wrapper on PATH may point at a missing interpreter.
 where pythonx >nul 2>nul
-if "%ERRORLEVEL%"=="0" (
-    set "pythoncmd=pythonx"
-) else (
+if not errorlevel 1 (
+    call pythonx --version >nul 2>nul
+    if not errorlevel 1 set "pythoncmd=pythonx"
+)
+if not defined pythoncmd (
     where py >nul 2>nul
-    if "%ERRORLEVEL%"=="0" (
-        set "pythoncmd=py"
-    ) else (
-        set "pythoncmd="
-        for /f "delims=" %%i in ('where python 2^>nul') do (
-            if not defined pythoncmd (
-                echo %%i | findstr /i "\\WindowsApps\\python.exe" >nul
-                if errorlevel 1 set "pythoncmd=%%i"
+    if not errorlevel 1 (
+        py -3 --version >nul 2>nul
+        if not errorlevel 1 set "pythoncmd=py"
+    )
+)
+if not defined pythoncmd (
+    for /f "delims=" %%i in ('where python 2^>nul') do (
+        if not defined pythoncmd (
+            echo %%i | findstr /i /c:"\WindowsApps\python.exe" >nul
+            if errorlevel 1 (
+                call "%%i" --version >nul 2>nul
+                if not errorlevel 1 set "pythoncmd=%%i"
             )
-        )
-        if not defined pythoncmd if exist "%USERPROFILE%\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe" (
-            set "pythoncmd=%USERPROFILE%\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe"
         )
     )
 )
+if not defined pythoncmd if exist "%USERPROFILE%\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe" set "pythoncmd=%USERPROFILE%\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe"
 
 if not defined pythoncmd (
     echo [ERROR] Python was not found. Install Python 3 or add python.exe to PATH.
@@ -66,6 +72,9 @@ if not defined pythoncmd (
 rem Normalize the launcher so the final command works whether we found py or a full python.exe path.
 if "%pythoncmd%"=="py" (
     set "pythoncmd=py -3"
+) else if "%pythoncmd%"=="pythonx" (
+    rem Keep bare launcher names unquoted so %~dp0 inside wrapper batch files resolves correctly.
+    set "pythoncmd=pythonx"
 ) else (
     set "pythoncmd="%pythoncmd%""
 )
@@ -93,10 +102,8 @@ if not exist "%rubricfile%" (
 )
 
 rem Run the Python grader with the resolved submission and rubric paths.
-set "commonparams=%gradedsubmissionfile% %rubricfile%"
-
 rem Capture the Python exit code and echo a short status block for the caller.
-%pythoncmd% "%cautograderdirpath%\src\compute_final_grade.py" main "%gradedsubmissionfile%" "%rubricfile%"
+call %pythoncmd% "%cautograderdirpath%\src\compute_final_grade.py" main "%gradedsubmissionfile%" "%rubricfile%"
 
 set "GRADE_EXIT_CODE=%ERRORLEVEL%"
 

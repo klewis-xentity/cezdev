@@ -24,18 +24,19 @@ logger.propagate = False
 
 
 class CSimpleOllama:
-    def __init__(self, model="llama3.1", temperature=0.4, top_p=0.40, stop=None, api_base="http://localhost:11434"):
+    def __init__(self, model="llama3.1", temperature=0.4, top_p=0.40, stop=None, api_base="http://localhost:11434", stream=False):
         self.model = model
         self.temperature = temperature
         self.top_p = top_p
         self.stop = stop
         self.api_base = api_base.rstrip("/")
+        self.stream = stream
 
     def _invoke_at_base(self, prompt, api_base):
         payload = {
             "model": self.model,
             "prompt": prompt,
-            "stream": False,
+            "stream": self.stream,
             "options": {
                 "temperature": self.temperature,
                 "top_p": self.top_p
@@ -52,6 +53,18 @@ class CSimpleOllama:
             method="POST"
         )
         with urllib.request.urlopen(request, timeout=300) as response:
+            if self.stream:
+                chunks = []
+                for line in response:
+                    if not line.strip():
+                        continue
+                    result = json.loads(line.decode("utf-8"))
+                    if "error" in result:
+                        raise RuntimeError(f"Ollama streaming error: {result['error']}")
+                    chunks.append(result.get("response", ""))
+                    if result.get("done") is True:
+                        return "".join(chunks)
+                raise RuntimeError("Ollama stream ended before completion")
             result = json.loads(response.read().decode("utf-8"))
             return result.get("response", "")
 
@@ -280,9 +293,19 @@ class CLLMSettings:
     # end _init_openai_platform()
     
     def _get_ollama_platform(self):
+        if self.stream:
+            return CSimpleOllama(
+                model=self.model,
+                temperature=self.temperature,
+                top_p=self.top_p,
+                stop=self.stop,
+                api_base=self.api_base.replace("/v1", ""),
+                stream=True
+            )
         try:
             from langchain_community.llms.ollama import Ollama
 
+            api_base = self.api_base.replace("/v1", "")
             return Ollama (
                 model=self.model,
                 temperature=self.temperature,
@@ -291,7 +314,8 @@ class CLLMSettings:
                 #top_k=self.top_k,
                 #frequency_penalty=self.frequency_penalty,
                 #presence_penalty=self.presence_penalty,
-                stop=self.stop
+                stop=self.stop,
+                base_url=api_base
             )
         except ModuleNotFoundError as e:
             if e.name != "langchain_community":

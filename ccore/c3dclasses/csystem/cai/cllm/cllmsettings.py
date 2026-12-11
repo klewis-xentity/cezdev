@@ -223,6 +223,26 @@ class CLLMSettings:
         return self.load_duration
     # end getLoadDuration()
 
+    def getRunningModels(self):
+        """Return Ollama model names, context lengths, sizes, VRAM GiB and GPU residency percentages."""
+        endpoint = f"{self._getOllamaHost().rstrip('/')}/api/ps"
+        response = requests.get(endpoint, timeout=10)
+        response.raise_for_status()
+        models = []
+        for model in response.json()["models"]:
+            size = model["size"]
+            vram = model["size_vram"]
+            models.append({
+                "name": model["name"],
+                "context_length": model.get("context_length"),
+                "size": size,
+                "size_vram": vram,
+                "vram_gib": round(vram / 1024**3, 2),
+                "gpu_residency_percent": round(vram / size * 100, 1) if size else 0,
+            })
+        return models
+    # end getRunningModels()
+
     def getTokenStats(self):
         # Return a compact token budget summary based on the current conversation context.
         max_tokens = self.getNumCtx() if self.getNumCtx() is not None else self.max_tokens or 0
