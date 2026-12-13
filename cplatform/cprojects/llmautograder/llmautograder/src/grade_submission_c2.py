@@ -10,13 +10,14 @@ from pathlib import Path
 import re
 import sys
 import tempfile
+import time
 import uuid
 
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "src" / "c3dclassessdk_py"))
-from compute_final_grade import CFinalSubmissionGrader
+from compute_final_grade import calculate_grade_summary, get_letter_grade
 
 
 def read_json(path):
@@ -28,18 +29,24 @@ def file_hash(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def submission_hash(directory):
+def submission_hash(directory, file_timings=None):
     sources = sorted(directory.glob("*.java"), key=lambda path: path.name)
     if not sources:
         raise ValueError(f"No Java source files found in {directory}")
     digest = hashlib.sha256()
     for path in sources:
+        start_time = time.perf_counter()
         name = path.name.encode("utf-8")
         content = path.read_bytes()
         digest.update(len(name).to_bytes(8, "big"))
         digest.update(name)
         digest.update(len(content).to_bytes(8, "big"))
         digest.update(content)
+        if file_timings is not None:
+            file_timings[path.name] = {
+                "duration_seconds": time.perf_counter() - start_time,
+                "operation": "source_hash",
+            }
     return digest.hexdigest()
 
 
@@ -257,6 +264,7 @@ def write_result(path, result):
 
 
 def run_c2(submission_id, data_directory, test_weights=None):
+    submission_start_time = time.perf_counter()
     if not isinstance(submission_id, str) or not re.fullmatch(r"[0-9]+", submission_id):
         raise ValueError("Submission ID must contain only digits")
     data_directory = Path(data_directory)
@@ -275,9 +283,13 @@ def run_c2(submission_id, data_directory, test_weights=None):
     if test_weights is None:
         test_weights = {}
     validate_test_weights(test_weights, rubric)
+    assessment_details = assessment.get("assessment_details", {})
+    if not isinstance(assessment_details, dict):
+        raise ValueError("Invalid initial assessment details")
+    file_timings = {}
     context = {
         "submission_id": submission_id,
-        "source_hash": submission_hash(submission_dir),
+        "source_hash": submission_hash(submission_dir, file_timings),
         "rubric_hash": hashlib.sha256(rubric_bytes).hexdigest(),
         "questions_hash": hashlib.sha256(questions_bytes).hexdigest(),
         "test_suite_hash": file_hash(suite_path) if suite_path.is_file() else None,
@@ -298,14 +310,13 @@ def run_c2(submission_id, data_directory, test_weights=None):
         isinstance(compile_run, dict) and compile_run.get("success") is True and
         (test_return_code == 0 or expected_test_failure)
     )
-    grader = CFinalSubmissionGrader(create_output=False)
-    grader.m_jsonsubmission = assessment
+    initial_grade = calculate_grade_summary(assessment, rubric)
     decisions = []
     verifications = []
     has_feedback = any(assessment["machine_feedback"].values())
     for criterion_id, criterion in rubric.items():
         maximum = criterion["weight"] * 100
-        original = grader.computeCriterionGrade(criterion_id, criterion) * maximum
+        original = initial_grade["criteria"][criterion_id]["weighted_numeric_grade"]
         verification = verify_criterion(
             criterion_id, original, test_weights.get(criterion_id, {}),
             evidence, trustworthy, has_feedback,
@@ -313,6 +324,26 @@ def run_c2(submission_id, data_directory, test_weights=None):
         )
         decisions.append(automatic_decision(criterion_id, original, maximum, verification))
         verifications.append(verification)
+    final_criteria = {}
+    for decision in decisions:
+        criterion_id = decision["criterion_id"]
+        initial_criterion = initial_grade["criteria"][criterion_id]
+        weight = initial_criterion["weight"]
+        if decision["action"] == "deterministic_rescore":
+            numeric = decision["final_score"] / weight
+            if numeric > 100 and math.isclose(numeric, 100, rel_tol=1e-9, abs_tol=1e-9):
+                numeric = 100.0
+        else:
+            numeric = initial_criterion["numeric_grade"]
+        final_criteria[criterion_id] = {
+            "numeric_grade": numeric,
+            "letter_grade": get_letter_grade(numeric),
+            "weight": weight,
+            "weighted_numeric_grade": decision["final_score"],
+        }
+    total_score = sum(decision["final_score"] for decision in decisions)
+    if total_score > 100 and math.isclose(total_score, 100, rel_tol=1e-9, abs_tol=1e-9):
+        total_score = 100.0
     run = {
         **context, "run_id": str(uuid.uuid4()), "condition": "C2",
         "initial_assessment_hash": hashlib.sha256(assessment_bytes).hexdigest(),
@@ -328,13 +359,26 @@ def run_c2(submission_id, data_directory, test_weights=None):
         "evidence": evidence,
         "evidence_errors": errors,
         "initial_feedback": assessment["machine_feedback"],
+        "initial_assessment_details": assessment_details,
         "initial_total_score": sum(decision["original_score"] for decision in decisions),
-        "total_score": sum(decision["final_score"] for decision in decisions),
+        "total_score": total_score,
+        "final_grade": {
+            "criteria": final_criteria,
+            "numeric_grade": total_score,
+            "letter_grade": get_letter_grade(total_score),
+        },
         "max_points": sum(decision["max_points"] for decision in decisions),
         "unresolved": any(
             decision["unresolved_claims"] or decision["action"] == "retain_with_unresolved_flag"
             for decision in decisions
         ),
+        "processing": {
+            "total_seconds": None,
+            "model": None,
+            "configured_url": None,
+            "method": "deterministic_verification",
+            "files": file_timings,
+        },
     }
     output = data_directory / "grade_submission_c2"
     output.mkdir(parents=True, exist_ok=True)
@@ -344,6 +388,7 @@ def run_c2(submission_id, data_directory, test_weights=None):
     for verification, decision in zip(verifications, decisions):
         append_record(output / f"{submission_id}.verification.jsonl", {**run, **verification})
         append_record(output / f"{submission_id}.audit.jsonl", {**run, **decision})
+    result["processing"]["total_seconds"] = time.perf_counter() - submission_start_time
     append_record(output / f"{submission_id}.results.jsonl", result)
     write_result(output / f"{submission_id}.json", result)
     return result

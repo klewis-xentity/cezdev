@@ -70,9 +70,37 @@ The submission grader prints its temporary build path at startup and records it 
 The grader prints the path to `data/test_suite/SimulationTestSuite.java`, runs it, and saves its standard output, standard error, and parsed results under `metadata.test_results`. If submission compilation fails, results may reflect an incomplete build. Pending manual rubric items are reported separately from failed tests.
 Compilation and testing progress and summaries are also printed to the console; detailed test output remains in the submission JSON.
 
+After successful grading, `data\grade_submission\<submission_id>.json` contains `final_grade`: each criterion's numeric grade, letter grade, weight, and weighted numeric contribution, followed by the overall weighted numeric and letter grades. These use `data\rubic\markingRubric\rubric.json` and the existing final-grade calculation. Incomplete grading does not produce a final grade. Running `compute_final_grade.py` also updates this field in its input submission file.
+
+The submission JSON also records `processing.total_seconds` and per-file durations in seconds, with file statuses indicating new or cached work. `assessment_details` records the model, configured URL, and assessment duration for each newly graded file or chunk; cached legacy results with unknown details use null values. The configured URL is the requested endpoint and may differ from an Ollama fallback address. The total includes the connection check, compilation, testing, and grading, but excludes initialization and final file writes.
+
 ### C2 assessment
 
 Run `python src\grade_submission_c2.py 1` from the project directory. C2 reads `data\grade_submission\1.json`, the corresponding Java submission, the existing rubric questions and weighted marking rubric, and the test results recorded in the initial assessment. It does not call the LLM or rerun student code. The result is `data\grade_submission_c2\1.json`; per-submission input, verification, decision, and result histories are appended as JSONL files in the same directory.
+
+To run C2 using the wrappers from the project directory:
+
+```bat
+bin\grade_submission_c2.bat 1
+bin\grade_submissions_c2.bat ids.txt
+bin\grade_submission_c2.bat 1 --test-weights "path\to\weights.json"
+bin\grade_submissions_c2.bat ids.txt --test-weights "path\to\weights.json"
+```
+
+In a POSIX shell, use:
+
+```sh
+sh bin/grade_submission_c2.sh 1
+sh bin/grade_submissions_c2.sh ids.txt
+sh bin/grade_submission_c2.sh 1 --test-weights "path/to/weights.json"
+sh bin/grade_submissions_c2.sh ids.txt --test-weights "path/to/weights.json"
+```
+
+The batch wrappers read the list from `data\submission_ids\ids.txt`, with one numeric submission ID per line. Blank lines and lines beginning with `#` are ignored. They report a summary and return a nonzero exit code if any submission fails.
+
+The C2 result includes `final_grade` in the same format as the initial assessment, using the final C2 decisions for each criterion and the combined grade.
+
+Its `processing` records total C2 verification time and per-file source-hashing durations in seconds. C2 does not call an LLM, so its model and configured URL are null; any recorded initial model details are copied to `initial_assessment_details`. C2 total time excludes the final result writes.
 
 The existing rubric's aggregation rules determine the initial criterion scores. Free-text feedback is retained but marked inconclusive. Legacy assessments and test results do not contain source, rubric, question, or test-suite hashes, so their provenance is explicitly unverified and their scores are retained with unresolved flags. Matching hashes do not authenticate evidence.
 

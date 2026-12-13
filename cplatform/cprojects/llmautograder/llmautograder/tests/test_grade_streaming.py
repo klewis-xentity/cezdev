@@ -7,7 +7,7 @@ import sys
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,7 +25,65 @@ def stream_response(*chunks):
     )
 
 
+def write_marking_rubric(data):
+    rubric_dir = data / "rubic" / "markingRubric"
+    rubric_dir.mkdir(parents=True)
+    (rubric_dir / "rubric.json").write_text(json.dumps({
+        "criterion": {"weight": 1.0, "questions": [0], "op": "or"},
+    }), encoding="utf-8")
+
+
 class GradeStreamingTests(unittest.TestCase):
+    def test_mixed_cached_and_new_chunks_keep_their_own_model_details(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = root / "data"
+            data.mkdir()
+            write_marking_rubric(data)
+            submission = root / "submission"
+            template = root / "template"
+            submission.mkdir()
+            template.mkdir()
+            for directory in (submission, template):
+                (directory / "Hello.java").write_text("x" * 5000, encoding="utf-8")
+            output_file = root / "submission.json"
+            old_details = {
+                "model": "previous-model",
+                "configured_url": "http://localhost:11111/v1",
+                "duration_seconds": 4.0,
+            }
+            grader = CSubmissionGrader()
+            grader.m_strsubmissionpath = str(submission)
+            grader.m_strtemplatepath = str(template)
+            grader.m_strjsonsubmissionfilename = str(output_file)
+            grader.m_strspec = "Question"
+            grader.m_strmodel = "new-model"
+            grader.m_cllm = Mock()
+            grader.m_cllm.api_base = "http://localhost:22222/v1"
+            grader.m_cllm.getPromptResponse.side_effect = ["answer", "feedback"]
+            grader.m_cllm.parseJSON.return_value = ["yes - all - excellent"]
+            grader.m_jsonsubmission = {
+                "metadata": {},
+                "filenames": {"hello.java.0": [1]},
+                "machine_feedback": {"hello.java.0": "cached"},
+                "assessment_details": {"hello.java.0": old_details},
+            }
+            with patch.object(grade_submission, "get_data_directory", return_value=str(data)), \
+                 patch.object(grade_submission, "split_text_into_chunks", return_value=["part one", "part two"]), \
+                 patch.object(grader, "evaluateJavaSubmission", return_value=True), \
+                 patch.object(grade_submission, "writeTextToFilename"), \
+                 redirect_stdout(io.StringIO()):
+                self.assertTrue(grader.gradeSubmissionSummary())
+            stored = json.loads(output_file.read_text(encoding="utf-8"))
+            file_info = stored["processing"]["files"]["Hello.java"]
+            self.assertEqual(file_info["status"], "mixed")
+            self.assertEqual(file_info["cached_chunks"], 1)
+            self.assertEqual(file_info["processed_chunks"], 1)
+            self.assertGreaterEqual(stored["processing"]["total_seconds"], file_info["duration_seconds"])
+            self.assertEqual(stored["assessment_details"]["hello.java.0"], old_details)
+            self.assertEqual(stored["assessment_details"]["hello.java.1"]["model"], "new-model")
+            self.assertEqual(stored["assessment_details"]["hello.java.1"]["configured_url"], "http://localhost:22222/v1")
+
     def test_simulation_suite_output_updates_cached_submission(self):
         for compilable in (True, False):
             with self.subTest(compilable=compilable), tempfile.TemporaryDirectory() as tmp:
@@ -33,6 +91,7 @@ class GradeStreamingTests(unittest.TestCase):
                 data = root / "data"
                 suite = data / "test_suite"
                 suite.mkdir(parents=True)
+                write_marking_rubric(data)
                 (suite / "SimulationTestSuite.java").write_text(
                     "public class SimulationTestSuite {\n"
                     " public static void main(String[] args) {\n"
@@ -89,6 +148,14 @@ class GradeStreamingTests(unittest.TestCase):
                     self.assertIn("Compiler diagnostics:", messages)
                     self.assertIn("submission compilation failed", messages.lower())
                 results = json.loads(output_file.read_text(encoding="utf-8"))["metadata"]["test_results"]
+                stored = json.loads(output_file.read_text(encoding="utf-8"))
+                self.assertIn("final_grade", stored)
+                self.assertEqual(stored["final_grade"]["numeric_grade"], 30)
+                self.assertEqual(stored["final_grade"]["letter_grade"], "F")
+                self.assertIsNone(stored["processing"]["model"])
+                self.assertIsNone(stored["processing"]["configured_url"])
+                self.assertEqual(stored["processing"]["files"]["Hello.java"]["status"], "cached")
+                self.assertIsNone(stored["assessment_details"]["hello.java"]["model"])
                 self.assertEqual(results["compile"]["success"], compilable)
                 self.assertEqual(
                     results["test"]["results_csv"].splitlines(),
@@ -178,6 +245,7 @@ class GradeStreamingTests(unittest.TestCase):
                     root = Path(tmp)
                     data = root / "data"
                     data.mkdir()
+                    write_marking_rubric(data)
                     submission = root / "1"
                     submission.mkdir()
                     template = root / "template"
@@ -230,6 +298,30 @@ class GradeStreamingTests(unittest.TestCase):
                         json.loads(output_file.read_text(encoding="utf-8"))["metadata"]["build_directory"],
                         str(build_path),
                     )
+                    stored = json.loads(output_file.read_text(encoding="utf-8"))
+                    if mode == "grade_submission":
+                        self.assertIn("[OK] Grading completed successfully", output.getvalue())
+                        self.assertIn("final_grade", stored)
+                        processing = stored["processing"]
+                        self.assertGreaterEqual(processing["total_seconds"], 0)
+                        self.assertGreaterEqual(processing["files"]["Hello.java"]["duration_seconds"], 0)
+                        details = stored["assessment_details"]["hello.java"]
+                        if cached:
+                            self.assertEqual(processing["files"]["Hello.java"]["status"], "cached")
+                            self.assertIsNone(processing["model"])
+                            self.assertIsNone(details["duration_seconds"])
+                            self.assertIsNone(details["model"])
+                        else:
+                            self.assertEqual(processing["files"]["Hello.java"]["status"], "processed")
+                            self.assertEqual(processing["model"], "llama3.1")
+                            self.assertEqual(processing["configured_url"], "http://localhost:11434/v1")
+                            self.assertEqual(details["model"], "llama3.1")
+                            self.assertEqual(details["configured_url"], "http://localhost:11434/v1")
+                            self.assertGreaterEqual(details["duration_seconds"], 0)
+                    else:
+                        self.assertNotIn("final_grade", stored)
+                        self.assertGreaterEqual(stored["metadata_processing"]["total_seconds"], 0)
+                        self.assertIsNone(stored["metadata_processing"]["model"])
                     self.assertFalse(build_path.exists())
 
     def test_grader_streams_and_assembles_each_response(self):

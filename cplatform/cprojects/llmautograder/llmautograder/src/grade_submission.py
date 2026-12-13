@@ -21,6 +21,10 @@ from c3dclasses.csystem.cai.cllm.cllm import CLLM
 from c3dclasses.ccore.cutility.cutility import readJSONFromFilename, split_text_into_chunks, writeJSONToFilename, writeTextToFilename, readTextFromFilename, compile, test
 from difflib import SequenceMatcher
 
+if os.path.dirname(os.path.abspath(__file__)) not in sys.path:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from compute_final_grade import calculate_grade_summary
+
 try:
     import fire
 except ImportError:
@@ -196,6 +200,9 @@ class CSubmissionGrader:
         self.m_numofsubmittedfiles = 0
         self.m_strdebug = ""
         self.m_strprogramname = os.path.basename(__file__).replace(".py", "")
+        self.m_submission_start_time = None
+        self.m_file_counts = None
+        self.m_model_used = False
     # end __init__()
 
     def evaluateJavaSubmission(self):
@@ -345,6 +352,7 @@ class CSubmissionGrader:
     # end create()
     
     def grade(self):     
+        self.m_submission_start_time = time.perf_counter()
         print(f"")
         print(f"Starting grading process...")
         print(f"  LLM model: {self.getLLMModelDescription()}")
@@ -363,6 +371,7 @@ class CSubmissionGrader:
                 print(f"    1. Ollama is installed and running")
                 print(f"    2. Run 'ollama serve' to start the Ollama server")
                 print(f"    3. The LLM model is available (e.g., 'ollama pull llama2')")
+                self.m_submission_start_time = None
                 return False
             print(f"  LLM connection: OK")
             print(f"")
@@ -382,6 +391,7 @@ class CSubmissionGrader:
                 print(f"  Details: {error_msg[:100]}..." if len(error_msg) > 100 else f"  Details: {error_msg}")
             self.printCloudflareReauthMessageIfNeeded(error_msg)
             print(f"")
+            self.m_submission_start_time = None
             return False
         
         return self.gradeSubmissionSummary() 
@@ -407,8 +417,30 @@ class CSubmissionGrader:
             print(f"  Set CLOUDFLARE_REAUTH_URL to the Cloudflare Access login URL for this LLM service.")
         # end if
     # end printCloudflareReauthMessageIfNeeded()
+
+    def buildMetadataSummary(self):
+        strcompilable = "yes - all - excellent" if self.m_bcompliable else "no - none - fail"
+        strcomplete = "yes - all - excellent" if self.m_bcomplete else "no - none - fail"
+        return {
+            "compilable": self.compute_score(strcompilable),
+            "complete": self.compute_score(strcomplete),
+            "similarity_percentage": self.m_similarity_percentage,
+            "number_template_files": self.m_numoftemplatefiles,
+            "number_nontemplate_files": self.m_numofnontemplatefiles,
+            "number_sumbitted_files": self.m_numofsubmittedfiles,
+            "percentage_of_template_files": self.m_numoftemplatefiles / self.m_numofsubmittedfiles,
+            "percentage_of_nontemplate_files": self.m_numofnontemplatefiles / self.m_numofsubmittedfiles,
+            "test_results": self.m_testresults,
+            "build_directory": self.m_strbuilddirectory,
+        }
+
+    def updateFinalGrade(self):
+        rubric_path = os.path.join(get_data_directory(), "rubic", "markingRubric", "rubric.json")
+        rubric = readJSONFromFilename(rubric_path)
+        self.m_jsonsubmission["final_grade"] = calculate_grade_summary(self.m_jsonsubmission, rubric)
     
     def gradeMetaData(self, similarity_percent_per_file):   
+        metadata_start_time = time.perf_counter()
         strsubmissionfiles = {f:f for f in os.listdir(self.m_strsubmissionpath) if f.endswith('.java')} 
         strtemplatefiles = {f:f for f in os.listdir(self.m_strtemplatepath) if f.endswith('.java')}
         numtemplatefiles = len(strtemplatefiles)
@@ -431,35 +463,58 @@ class CSubmissionGrader:
         self.m_similarity_percentage = (numsame / numtemplatefiles)
         self.m_bcomplete = not (self.m_similarity_percentage > 0.85)
         
-        jsonmetadatasummary = {}
-        strcompilable = "yes - all - excellent" if(self.m_bcompliable) else "no - none - fail"
-        strcomplete = "yes - all - excellent" if(self.m_bcomplete) else "no - none - fail"
-        jsonmetadatasummary["compilable"] = self.compute_score(strcompilable)
-        jsonmetadatasummary["complete"] = self.compute_score(strcomplete)
-        jsonmetadatasummary["similarity_percentage"] = self.m_similarity_percentage
-        jsonmetadatasummary["number_template_files"] = self.m_numoftemplatefiles
-        jsonmetadatasummary["number_nontemplate_files"] = self.m_numofnontemplatefiles 
-        jsonmetadatasummary["number_sumbitted_files"] = self.m_numofsubmittedfiles     
-        jsonmetadatasummary["percentage_of_template_files"] =  self.m_numoftemplatefiles / self.m_numofsubmittedfiles     
-        jsonmetadatasummary["percentage_of_nontemplate_files"] =  self.m_numofnontemplatefiles / self.m_numofsubmittedfiles     
-        jsonmetadatasummary["test_results"] = self.m_testresults
-        jsonmetadatasummary["build_directory"] = self.m_strbuilddirectory
         if(self.m_jsonsubmission is None):
             self.m_jsonsubmission = {}
         # end if
-        if("metadata" not in self.m_jsonsubmission):
+        if not isinstance(self.m_jsonsubmission.get("metadata"), dict):
             self.m_jsonsubmission["metadata"] = {}
         # end if        
-        # store the submission scores
-        self.m_jsonsubmission["metadata"] = jsonmetadatasummary   
-        writeJSONToFilename(self.m_strjsonsubmissionfilename, self.m_jsonsubmission)              
+        self.m_jsonsubmission["metadata"].update(self.buildMetadataSummary())
+        self.m_jsonsubmission.pop("final_grade", None)
+        if self.m_jsonsubmission.get("filenames"):
+            try:
+                self.updateFinalGrade()
+            except (OSError, ValueError, TypeError, KeyError) as error:
+                print(f"  [ERROR] Could not calculate final grade: {error}")
+                self.m_jsonsubmission["metadata_processing"] = {
+                    "total_seconds": time.perf_counter() - metadata_start_time,
+                    "model": None,
+                    "configured_url": None,
+                    "method": "metadata_only",
+                }
+                writeJSONToFilename(self.m_strjsonsubmissionfilename, self.m_jsonsubmission)
+                return False
+        else:
+            print("  Final grade not calculated: no file scores are available.")
+        self.m_jsonsubmission["metadata_processing"] = {
+            "total_seconds": time.perf_counter() - metadata_start_time,
+            "model": None,
+            "configured_url": None,
+            "method": "metadata_only",
+        }
+        writeJSONToFilename(self.m_strjsonsubmissionfilename, self.m_jsonsubmission)
+        return True
     # end grade_similarity_percentages()
     
     def gradeSubmissionSummary(self):
-        submission_start_time = time.perf_counter()
+        submission_start_time = (
+            self.m_submission_start_time
+            if self.m_submission_start_time is not None else time.perf_counter()
+        )
+        self.m_submission_start_time = None
+        self.m_model_used = False
         if(self.m_jsonsubmission == None):
             self.m_jsonsubmission = {}
         # end if
+        self.m_jsonsubmission.pop("final_grade", None)
+        processing = {
+            "total_seconds": None,
+            "model": None,
+            "configured_url": None,
+            "method": "llm_grading",
+            "files": {},
+        }
+        self.m_jsonsubmission["processing"] = processing
         
         # check if the code is compilable, or similar to template
         self.m_bcompliable = self.evaluateJavaSubmission()
@@ -469,6 +524,8 @@ class CSubmissionGrader:
         self.m_jsonsubmission["metadata"]["test_results"] = self.m_testresults
         self.m_similarity_percentage = self.computeSubmissionTemplateSimilarityPercentage(0.90)
         self.m_bcomplete = not (self.m_similarity_percentage > 0.85)
+        if self.m_numofsubmittedfiles:
+            self.m_jsonsubmission["metadata"].update(self.buildMetadataSummary())
         print(f"  Compilable: {'Yes' if self.m_bcompliable else 'No'}")
         print(f"  Complete:   {'Yes' if self.m_bcomplete else 'No'}")
         
@@ -478,20 +535,27 @@ class CSubmissionGrader:
         count = len(strfiles)
         print(f"  Files found: {count}")
         print("")
+        all_processed = count > 0
         for file_index, strfile in enumerate(strfiles):
             strfilepath = f"{self.m_strsubmissionpath}/{strfile}"
             file_start_time = time.perf_counter()
+            self.m_file_counts = {"processed": 0, "cached": 0}
+            file_succeeded = False
             try:
                 if(strfile.endswith(".java")):
                     strcode = readTextFromFilename(strfilepath)
                     strquestions = self.m_strspec
                     print(f"  Processing: {strfile} ({len(strcode)} chars)")
-                    self.gradeSubmissionSummaryOfAFile(strfile, strcode, strquestions)
+                    file_succeeded = self.gradeSubmissionSummaryOfAFile(strfile, strcode, strquestions)
+                    if not file_succeeded:
+                        all_processed = False
+                        print(f"    [ERROR] Could not grade {strfile}")
                     elapsed_minutes = (time.perf_counter() - file_start_time) / 60
                     print(f"    -> Done (Finished {elapsed_minutes:.1f} minutes)")
                 # end if     
             # end try
             except Exception as e:
+                all_processed = False
                 error_msg = str(e)
                 print(f"    [ERROR] Could not process {strfile}: {error_msg[:100]}..." if len(error_msg) > 100 else f"    [ERROR] Could not process {strfile}: {error_msg}")
                 for snippet_line in format_error_code_snippet(e):
@@ -500,16 +564,46 @@ class CSubmissionGrader:
                 if file_index + 1 < count:
                     print("")
                 continue
+            finally:
+                counts = self.m_file_counts
+                if not file_succeeded:
+                    file_status = "failed"
+                elif counts["processed"] and counts["cached"]:
+                    file_status = "mixed"
+                elif counts["cached"] and not counts["processed"]:
+                    file_status = "cached"
+                else:
+                    file_status = "processed"
+                processing["files"][strfile] = {
+                    "duration_seconds": time.perf_counter() - file_start_time,
+                    "status": file_status,
+                    "processed_chunks": counts["processed"],
+                    "cached_chunks": counts["cached"],
+                }
+                self.m_file_counts = None
             # end except
             if file_index + 1 < count:
                 print("")
         # end for
         
+        if all_processed:
+            try:
+                self.updateFinalGrade()
+            except (OSError, ValueError, TypeError, KeyError) as error:
+                print(f"  [ERROR] Could not calculate final grade: {error}")
+                all_processed = False
+        else:
+            print("  [ERROR] Final grade not calculated: submission grading is incomplete.")
+        processing["total_seconds"] = time.perf_counter() - submission_start_time
+        if self.m_model_used:
+            processing["model"] = self.m_strmodel
+            processing["configured_url"] = self.m_cllm.api_base
         writeJSONToFilename(self.m_strjsonsubmissionfilename, self.m_jsonsubmission)
         writeTextToFilename("./debugtext.txt", self.m_strdebug)
         total_elapsed_minutes = (time.perf_counter() - submission_start_time) / 60
-        print(f"\n  Submission complete (Finished {total_elapsed_minutes:.1f} minutes)")
-        return True
+        if all_processed:
+            print(f"\n  Submission complete (Finished {total_elapsed_minutes:.1f} minutes)")
+        return all_processed
     # end gradeSubmissionSummary()
 
     def submissionFileAlreadyProcessed(self, strfilename):
@@ -537,7 +631,8 @@ class CSubmissionGrader:
             strtextchunks = split_text_into_chunks(strfilecode, codefilesizelimit, "}")
             for index, strtextchunk in enumerate(strtextchunks):
                 print(f"    -> Processing chunk {index + 1}/{len(strtextchunks)}")
-                self.gradeSubmissionSummaryOfAFile(f"{strfilename}.{index}", strtextchunk, strquestiontoask)
+                if not self.gradeSubmissionSummaryOfAFile(f"{strfilename}.{index}", strtextchunk, strquestiontoask):
+                    return False
             # end for
             return True
         # end if
@@ -549,8 +644,14 @@ class CSubmissionGrader:
         # end if
                 
         if(self.submissionFileAlreadyProcessed(strfilename)):
+            if self.m_file_counts is not None:
+                self.m_file_counts["cached"] += 1
+            self.m_jsonsubmission.setdefault("assessment_details", {}).setdefault(
+                strfilename, {"duration_seconds": None, "model": None, "configured_url": None}
+            )
             return True
         # end if 
+        assessment_start_time = time.perf_counter()
         
         reprompt_attempt = 3
         jsonmetadatasummary = {}
@@ -578,6 +679,7 @@ class CSubmissionGrader:
             print(f"    [ERROR] Could not generate prompt: {e}")
         
         print(f"    -> Sending to LLM...")
+        self.m_model_used = True
         self.m_cllm.setMaxTokens(1000)
         self.m_cllm.prompt(strprompt)
         strresponse = self.m_cllm.getPromptResponse()
@@ -648,7 +750,17 @@ class CSubmissionGrader:
         # store the submission scores
         self.m_jsonsubmission["filenames"][strfilename] = jsonfilesummary if (jsondata) else None        
         self.m_jsonsubmission["machine_feedback"][strfilename] = strfeedback if (jsondata) else None
-        self.m_jsonsubmission["metadata"] = jsonmetadatasummary if (jsondata) else None        
+        if jsondata:
+            self.m_jsonsubmission["metadata"].update(jsonmetadatasummary)
+        else:
+            self.m_jsonsubmission["metadata"] = None
+        self.m_jsonsubmission.setdefault("assessment_details", {})[strfilename] = {
+            "duration_seconds": time.perf_counter() - assessment_start_time,
+            "model": self.m_strmodel,
+            "configured_url": self.m_cllm.api_base,
+        }
+        if self.m_file_counts is not None:
+            self.m_file_counts["processed"] += 1
         writeJSONToFilename(self.m_strjsonsubmissionfilename, self.m_jsonsubmission)
         return True
     # end gradeSubmissionSummaryOfAFile()
@@ -799,9 +911,9 @@ def grade_submission_meta_data(strsubmissionpath, strspecfilename, strtemplateco
         print(f"")
         css = CSubmissionGrader(build_directory)
         if css.create(strsubmissionpath, strspecfilename, strtemplatecodepath, strmodel, strport):
-            css.gradeMetaData(0.90)
-            print(f"")
-            print(f"[OK] Meta data grading completed successfully")
+            if css.gradeMetaData(0.90):
+                print(f"")
+                print(f"[OK] Meta data grading completed successfully")
         else:
             print(f"")
             print(f"  [ERROR] Failed to initialize grader")

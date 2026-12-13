@@ -86,6 +86,20 @@ class C2Tests(unittest.TestCase):
         self.assertEqual(result["criteria"][0]["action"], "retain_with_unresolved_flag")
         self.assertTrue(result["unresolved"])
         self.assertEqual(result["initial_feedback"], self.assessment["machine_feedback"])
+        processing = result["processing"]
+        self.assertIsNone(processing["model"])
+        self.assertIsNone(processing["configured_url"])
+        self.assertEqual(processing["method"], "deterministic_verification")
+        self.assertEqual(processing["files"]["Main.java"]["operation"], "source_hash")
+        self.assertGreaterEqual(processing["files"]["Main.java"]["duration_seconds"], 0)
+        self.assertGreaterEqual(processing["total_seconds"], processing["files"]["Main.java"]["duration_seconds"])
+        self.assertEqual(result["source_hash"], c2.submission_hash(self.submission))
+        self.assertEqual(result["initial_assessment_details"], {})
+        rubric = json.loads(self.rubric_path.read_text(encoding="utf-8"))
+        with contextlib.redirect_stdout(io.StringIO()):
+            initial_grade = c2.calculate_grade_summary(self.assessment, rubric)
+        self.assertEqual(result["final_grade"], initial_grade)
+        self.assertEqual(result["final_grade"]["numeric_grade"], result["total_score"])
         output = self.data / "grade_submission_c2"
         self.assertEqual(json.loads((output / "1.json").read_text(encoding="utf-8")), result)
         for suffix, count in (("inputs", 1), ("verification", 2), ("audit", 2), ("results", 1)):
@@ -95,6 +109,13 @@ class C2Tests(unittest.TestCase):
 
     def test_verified_evidence_rescores_only_mapped_criterion(self):
         self.add_provenance()
+        self.assessment["assessment_details"] = {
+            "main.java": {
+                "model": "qwen2.5:32b", "configured_url": "http://localhost:11434/v1",
+                "duration_seconds": 2.5,
+            },
+        }
+        self.save_assessment()
         result = self.run_c2(self.weights)
         correctness, style = result["criteria"]
         self.assertEqual(correctness["final_score"], 30)
@@ -102,6 +123,22 @@ class C2Tests(unittest.TestCase):
         self.assertEqual(style["action"], "retain_with_unresolved_flag")
         self.assertTrue(result["unresolved"])
         self.assertEqual(result["verifications"][0]["evidence_refs"], ["test-1", "test-2"])
+        self.assertEqual(result["initial_assessment_details"], self.assessment["assessment_details"])
+        self.assertIsNone(result["processing"]["model"])
+        grade = result["final_grade"]
+        self.assertEqual(grade["criteria"]["correctness"], {
+            "numeric_grade": 50,
+            "letter_grade": "D",
+            "weight": 0.6,
+            "weighted_numeric_grade": 30,
+        })
+        self.assertEqual(grade["criteria"]["style"]["numeric_grade"], 79)
+        self.assertEqual(grade["criteria"]["style"]["letter_grade"], "B")
+        self.assertAlmostEqual(grade["numeric_grade"], 61.6)
+        self.assertEqual(grade["letter_grade"], "C")
+        self.assertEqual(grade["numeric_grade"], result["total_score"])
+        output = self.data / "grade_submission_c2" / "1.json"
+        self.assertEqual(json.loads(output.read_text(encoding="utf-8"))["final_grade"], grade)
 
     def test_unmapped_or_ambiguous_evidence_is_inconclusive(self):
         self.add_provenance()

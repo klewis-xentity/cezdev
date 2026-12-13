@@ -5,6 +5,7 @@
 #-------------------------------------------------------------------------------------
 import os
 import sys
+import math
 from c3dclasses.ccore.cutility.cutility import readJSONFromFilename, writeJSONToFilename
 
 try:
@@ -38,6 +39,63 @@ def format_table(rows, headers):
     lines.append(border)
     return "\n".join(lines)
 
+
+def calculate_grade_summary(submission, rubric):
+    if not isinstance(submission, dict) or not isinstance(rubric, dict) or not rubric:
+        raise ValueError("Submission and rubric must be nonempty objects")
+    metadata = submission.get("metadata")
+    filenames = submission.get("filenames")
+    if not isinstance(metadata, dict) or not isinstance(filenames, dict) or not filenames:
+        raise ValueError("Final grade requires submission metadata and file scores")
+    for key in ("compilable", "complete", "similarity_percentage"):
+        value = metadata.get(key)
+        if type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= 1:
+            raise ValueError(f"Invalid submission metadata: {key}")
+    indices = set()
+    total_weight = 0
+    for name, criterion in rubric.items():
+        if not isinstance(criterion, dict):
+            raise ValueError(f"Invalid rubric criterion: {name}")
+        weight = criterion.get("weight")
+        questions = criterion.get("questions")
+        if (type(weight) not in (int, float) or not math.isfinite(weight) or weight <= 0 or
+                not isinstance(questions, list) or not questions or
+                any(type(index) is not int or index < 0 for index in questions) or
+                criterion.get("op") not in ("or", "majority", "max_grade", "sum")):
+            raise ValueError(f"Invalid rubric criterion: {name}")
+        indices.update(questions)
+        total_weight += weight
+    if not math.isclose(total_weight, 1.0, rel_tol=1e-9, abs_tol=1e-9):
+        raise ValueError("Rubric weights must sum to 1")
+    for name, scores in filenames.items():
+        if not isinstance(scores, list) or any(index >= len(scores) for index in indices):
+            raise ValueError(f"Missing rubric scores for {name}")
+        if any(type(scores[index]) not in (int, float) or
+               not math.isfinite(scores[index]) or not 0 <= scores[index] <= 1
+               for index in indices):
+            raise ValueError(f"Invalid rubric scores for {name}")
+
+    grader = CFinalSubmissionGrader(create_output=False)
+    grader.m_jsonsubmission = submission
+    criteria = {}
+    for name, criterion in rubric.items():
+        numeric = grader.computeCriterionGrade(name, criterion) * 100
+        weight = criterion["weight"]
+        criteria[name] = {
+            "numeric_grade": numeric,
+            "letter_grade": get_letter_grade(numeric),
+            "weight": weight,
+            "weighted_numeric_grade": numeric * weight,
+        }
+    total = sum(item["weighted_numeric_grade"] for item in criteria.values())
+    if total > 100 and math.isclose(total, 100, rel_tol=1e-9, abs_tol=1e-9):
+        total = 100.0
+    return {
+        "criteria": criteria,
+        "numeric_grade": total,
+        "letter_grade": get_letter_grade(total),
+    }
+
 #------------------------------------------------------------------------------
 # name: CFinalSubmissionGrader 
 # desc: defines the codeevaluator - evaluates the assignment submissions
@@ -46,6 +104,7 @@ class CFinalSubmissionGrader:
     def __init__(self, create_output=True):
         self.m_jsonsubmission = None 
         self.m_jsonrubric = None # stores a detail object of the rubic for evaluating the assignment 
+        self.m_strgradedsubmissionfilename = ""
         self.m_submissionnumber = -1
         self.m_stroutputpathfile = os.path.dirname(os.path.dirname(__file__))
         self.m_strdatapath = f"{self.m_stroutputpathfile}/data" 
@@ -59,6 +118,7 @@ class CFinalSubmissionGrader:
     def create(self, strgradedsubmissionfilename, strrubicfilname):   
         # create the objects needed to do the evaluation       
         self.m_jsonsubmission = readJSONFromFilename(strgradedsubmissionfilename)
+        self.m_strgradedsubmissionfilename = strgradedsubmissionfilename
         self.m_jsonrubric = readJSONFromFilename(strrubicfilname)
         strfilename = os.path.basename(strgradedsubmissionfilename)         # Extracts '0.json'
         self.m_submissionnumber = int(strfilename.split('.')[0])
@@ -113,7 +173,7 @@ class CFinalSubmissionGrader:
         # end for
         sumCriteria = (score / count) if(count > 0) else 0 
         print(f"[Criteria]   '{criteria_name}' (sum/average) score = {sumCriteria:.4f}")
-        return sum 
+        return sumCriteria
     # end computeScoreForCriteria()
 
     def computeCriterionGrade(self, criteria_name, criteria):
@@ -343,8 +403,9 @@ class CFinalSubmissionGrader:
         metascorefactor = self.computeMetaScoreFactor()
         jsonrubic = self.m_jsonrubric
         print()
+        summary = calculate_grade_summary(self.m_jsonsubmission, jsonrubic)
         for criteria_name, criteria in jsonrubic.items():
-            criteria["grade"] = self.computeCriterionGrade(criteria_name, criteria) * 100
+            criteria["grade"] = summary["criteria"][criteria_name]["numeric_grade"]
             criteria["compilable"] = self.m_jsonsubmission["metadata"]["compilable"] 
             criteria["complete"] = self.m_jsonsubmission["metadata"]["complete"] 
             criteria["similarity_percentage"] = self.m_jsonsubmission["metadata"]["similarity_percentage"] 
@@ -357,6 +418,9 @@ class CFinalSubmissionGrader:
         total_score = self.generate_table(jsonrubic)   
         # save the machine score to the grades file
         self.save_rubic_scores()
+        self.m_jsonsubmission["final_grade"] = summary
+        if self.m_strgradedsubmissionfilename:
+            writeJSONToFilename(self.m_strgradedsubmissionfilename, self.m_jsonsubmission)
         return total_score       
     # end doEvaluation()
         
