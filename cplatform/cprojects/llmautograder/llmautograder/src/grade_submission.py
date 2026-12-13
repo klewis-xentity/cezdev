@@ -14,9 +14,11 @@ import sys
 import time
 import traceback
 import linecache
+import tempfile
+from contextlib import nullcontext
 from urllib.parse import urljoin
 from c3dclasses.csystem.cai.cllm.cllm import CLLM
-from c3dclasses.ccore.cutility.cutility import readJSONFromFilename, split_text_into_chunks, writeJSONToFilename, writeTextToFilename, readTextFromFilename, is_compilable
+from c3dclasses.ccore.cutility.cutility import readJSONFromFilename, split_text_into_chunks, writeJSONToFilename, writeTextToFilename, readTextFromFilename, compile, test
 from difflib import SequenceMatcher
 
 try:
@@ -159,18 +161,35 @@ def normalize_ollama_port(port="11434"):
 # class: CSubmissionGrader
 # desc: an object designed to grade a submission
 #----------------------------------------------------------------------------------------------------
+def get_data_directory():
+    return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
+
+
+def get_test_suite_file():
+    return os.path.join(get_data_directory(), "test_suite", "SimulationTestSuite.java")
+
+
+def print_process_output(label, text):
+    if text:
+        print(f"    {label}:")
+        print(text, end="" if text.endswith("\n") else "\n")
+
+
 class CSubmissionGrader: 
-    def __init__(self):  
+    def __init__(self, build_directory=None):
         self.m_cllm = None      
         self.m_strmodel = "llama3.1"
         self.m_strspecfilename = ""
         self.m_strspec = ""
         self.m_strtemplatepath = ""
         self.m_strsubmissionpath = ""
+        self.m_strbuilddirectory = build_directory
+        self.m_configuredbuilddirectory = build_directory
         self.m_strjsonsubmissionfilename = ""
         self.m_jsonsubmission = None
         self.m_bcompliable = True
         self.m_bcomplete = True
+        self.m_testresults = {}
         self.m_similarity_percentage = 0.0
         self.m_numoftemplatefiles = 0
         self.m_numofnontemplatefiles = 0
@@ -178,6 +197,105 @@ class CSubmissionGrader:
         self.m_strdebug = ""
         self.m_strprogramname = os.path.basename(__file__).replace(".py", "")
     # end __init__()
+
+    def evaluateJavaSubmission(self):
+        data_directory = get_data_directory()
+        test_suite_file = get_test_suite_file()
+        test_suite_directory = os.path.dirname(test_suite_file)
+        build_context = (
+            nullcontext(self.m_configuredbuilddirectory)
+            if self.m_configuredbuilddirectory is not None
+            else tempfile.TemporaryDirectory(
+                prefix="llmautograder-test-",
+                dir=data_directory
+            )
+        )
+        with build_context as build_directory:
+            self.m_strbuilddirectory = build_directory
+            submission_results = {}
+            print("  Starting compilation...", flush=True)
+            compile_start = time.perf_counter()
+            compilable = compile(
+                self.m_strsubmissionpath,
+                build_directory,
+                submission_results,
+                exclude_files=("SimulationTestSuite.java",)
+            )
+            print(f"  Compilation finished: {'PASSED' if compilable else 'FAILED'} "
+                  f"({time.perf_counter() - compile_start:.1f} seconds)")
+            compile_output = submission_results.get("compile", {})
+            print_process_output("Compiler output", compile_output.get("stdout", ""))
+            print_process_output("Compiler diagnostics", compile_output.get("stderr", ""))
+            for error in submission_results.get("errors", []):
+                if error not in (compile_output.get("stdout"), compile_output.get("stderr")):
+                    print_process_output("Compilation error", error)
+
+            test_results = {}
+            print("  Starting testing...", flush=True)
+            test_start = time.perf_counter()
+            if os.path.isfile(test_suite_file):
+                test(
+                    test_suite_directory,
+                    build_directory,
+                    test_results,
+                    test_class="SimulationTestSuite"
+                )
+            else:
+                test_results["errors"] = [
+                    f"SimulationTestSuite not run: source file not found: {test_suite_file}"
+                ]
+            if not compilable:
+                test_results.setdefault("errors", []).append(
+                    "Submission compilation failed; test results may reflect an incomplete build"
+                )
+                if "test" in test_results:
+                    test_results["test"]["success"] = False
+
+            test_output = test_results.get("test", {})
+            if not os.path.isfile(test_suite_file):
+                test_status = "NOT RUN"
+            elif test_output.get("return_code") is None:
+                test_status = "DID NOT COMPLETE"
+            elif not compilable:
+                test_status = "INCOMPLETE (submission compilation failed)"
+            elif test_output.get("return_code") != 0 or test_output.get("failed", 0):
+                test_status = "FAILED"
+            elif test_output.get("pending", 0):
+                test_status = "PENDING REVIEW"
+            elif test_output.get("success"):
+                test_status = "PASSED"
+            else:
+                test_status = "FAILED"
+            print(f"  Testing finished: {test_status} "
+                  f"({time.perf_counter() - test_start:.1f} seconds)", flush=True)
+            if test_output.get("return_code") is not None:
+                print(f"    Passed: {test_output.get('passed', 0)}, "
+                      f"Failed: {test_output.get('failed', 0)}, "
+                      f"Skipped: {test_output.get('skipped', 0)}, "
+                      f"Pending: {test_output.get('pending', 0)}")
+                if test_output["return_code"] != 0:
+                    print(f"    Test exit code: {test_output['return_code']} (details in submission JSON)")
+            test_compile_output = test_results.get("compile", {})
+            print_process_output("Test compiler output", test_compile_output.get("stdout", ""))
+            print_process_output("Test compiler diagnostics", test_compile_output.get("stderr", ""))
+            for error in test_results.get("errors", []):
+                if error not in (
+                    test_output.get("errors_txt"),
+                    test_compile_output.get("stdout"),
+                    test_compile_output.get("stderr")
+                ):
+                    print_process_output("Testing error", error)
+
+        self.m_testresults = {
+            "compile": submission_results.get("compile", {}),
+            "test": test_results.get("test", {}),
+            "errors": (
+                submission_results.get("errors", []) +
+                test_results.get("errors", [])
+            )
+        }
+        return compilable
+    # end evaluateJavaSubmission()
     
     def create(self, strsubmissionpath, strspecfilename, strtemplatepath="", strmodel="llama3.1", strport="11434"):
         try:     
@@ -306,7 +424,7 @@ class CSubmissionGrader:
                 numtemplatefiles += 1 
             # end if
         # end for
-        self.m_bcompliable = is_compilable(self.m_strsubmissionpath)
+        self.m_bcompliable = self.evaluateJavaSubmission()
         self.m_numoftemplatefiles = numtemplatefiles
         self.m_numofnontemplatefiles = len(strsubmissionfiles) - numtemplatefiles
         self.m_numofsubmittedfiles = len(strsubmissionfiles)
@@ -324,6 +442,8 @@ class CSubmissionGrader:
         jsonmetadatasummary["number_sumbitted_files"] = self.m_numofsubmittedfiles     
         jsonmetadatasummary["percentage_of_template_files"] =  self.m_numoftemplatefiles / self.m_numofsubmittedfiles     
         jsonmetadatasummary["percentage_of_nontemplate_files"] =  self.m_numofnontemplatefiles / self.m_numofsubmittedfiles     
+        jsonmetadatasummary["test_results"] = self.m_testresults
+        jsonmetadatasummary["build_directory"] = self.m_strbuilddirectory
         if(self.m_jsonsubmission is None):
             self.m_jsonsubmission = {}
         # end if
@@ -342,7 +462,11 @@ class CSubmissionGrader:
         # end if
         
         # check if the code is compilable, or similar to template
-        self.m_bcompliable = is_compilable(self.m_strsubmissionpath)
+        self.m_bcompliable = self.evaluateJavaSubmission()
+        if not isinstance(self.m_jsonsubmission.get("metadata"), dict):
+            self.m_jsonsubmission["metadata"] = {}
+        self.m_jsonsubmission["metadata"]["build_directory"] = self.m_strbuilddirectory
+        self.m_jsonsubmission["metadata"]["test_results"] = self.m_testresults
         self.m_similarity_percentage = self.computeSubmissionTemplateSimilarityPercentage(0.90)
         self.m_bcomplete = not (self.m_similarity_percentage > 0.85)
         print(f"  Compilable: {'Yes' if self.m_bcompliable else 'No'}")
@@ -443,6 +567,8 @@ class CSubmissionGrader:
         
         jsonmetadatasummary["percentage_of_template_files"] =  self.m_numoftemplatefiles / self.m_numofsubmittedfiles     
         jsonmetadatasummary["percentage_of_nontemplate_files"] =  self.m_numofnontemplatefiles / self.m_numofsubmittedfiles     
+        jsonmetadatasummary["test_results"] = self.m_testresults
+        jsonmetadatasummary["build_directory"] = self.m_strbuilddirectory
         self.m_strdebug += f"compilable: {strcompilable}\n"
         self.m_strdebug += f"complete: {strcomplete}\n"
         
@@ -620,28 +746,33 @@ def grade_submission(strsubmissionpath, strspecfilename, strtemplatecodepath, st
     except ValueError as e:
         print(f"[ERROR] {e}")
         raise SystemExit(1)
-    print(f"  Submission path: {strsubmissionpath}")
-    print(f"  Rubric path:     {strspecfilename}")
-    print(f"  Template path:   {strtemplatecodepath}")
-    print(f"  Model:           {strmodel}")
-    print(f"  Ollama port:     {strport}")
-    print(f"")
-    css = CSubmissionGrader()
-    if css.create(strsubmissionpath, strspecfilename, strtemplatecodepath, strmodel, strport):
-        success = css.grade()
-        if success:
+    with tempfile.TemporaryDirectory(
+        prefix="llmautograder-test-", dir=get_data_directory()
+    ) as build_directory:
+        print(f"  Submission path: {strsubmissionpath}")
+        print(f"  Rubric path:     {strspecfilename}")
+        print(f"  Template path:   {strtemplatecodepath}")
+        print(f"  Build path:      {build_directory}")
+        print(f"  Test suite path: {get_test_suite_file()}")
+        print(f"  Model:           {strmodel}")
+        print(f"  Ollama port:     {strport}")
+        print(f"")
+        css = CSubmissionGrader(build_directory)
+        if css.create(strsubmissionpath, strspecfilename, strtemplatecodepath, strmodel, strport):
+            success = css.grade()
+            if success:
+                print(f"")
+                print(f"[OK] Grading completed successfully")
+            # Error already displayed in grade()
+        else:
             print(f"")
-            print(f"[OK] Grading completed successfully")
-        # Error already displayed in grade()
-    else:
-        print(f"")
-        print(f"  [ERROR] Failed to initialize grader")
-        print(f"")
-        print(f"  Check that these paths exist:")
-        print(f"    - Submission: {strsubmissionpath}")
-        print(f"    - Rubric:     {strspecfilename}")
-        print(f"    - Template:   {strtemplatecodepath}")
-        print(f"")
+            print(f"  [ERROR] Failed to initialize grader")
+            print(f"")
+            print(f"  Check that these paths exist:")
+            print(f"    - Submission: {strsubmissionpath}")
+            print(f"    - Rubric:     {strspecfilename}")
+            print(f"    - Template:   {strtemplatecodepath}")
+            print(f"")
 # end grade_submission()
 
 #----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -655,26 +786,31 @@ def grade_submission_meta_data(strsubmissionpath, strspecfilename, strtemplateco
     except ValueError as e:
         print(f"[ERROR] {e}")
         raise SystemExit(1)
-    print(f"  Submission path: {strsubmissionpath}")
-    print(f"  Rubric path:     {strspecfilename}")
-    print(f"  Template path:   {strtemplatecodepath}")
-    print(f"  Model:           {strmodel}")
-    print(f"  Ollama port:     {strport}")
-    print(f"")
-    css = CSubmissionGrader()
-    if css.create(strsubmissionpath, strspecfilename, strtemplatecodepath, strmodel, strport):
-        css.gradeMetaData(0.90)
+    with tempfile.TemporaryDirectory(
+        prefix="llmautograder-test-", dir=get_data_directory()
+    ) as build_directory:
+        print(f"  Submission path: {strsubmissionpath}")
+        print(f"  Rubric path:     {strspecfilename}")
+        print(f"  Template path:   {strtemplatecodepath}")
+        print(f"  Build path:      {build_directory}")
+        print(f"  Test suite path: {get_test_suite_file()}")
+        print(f"  Model:           {strmodel}")
+        print(f"  Ollama port:     {strport}")
         print(f"")
-        print(f"[OK] Meta data grading completed successfully")
-    else:
-        print(f"")
-        print(f"  [ERROR] Failed to initialize grader")
-        print(f"")
-        print(f"  Check that these paths exist:")
-        print(f"    - Submission: {strsubmissionpath}")
-        print(f"    - Rubric:     {strspecfilename}")
-        print(f"    - Template:   {strtemplatecodepath}")
-        print(f"")
+        css = CSubmissionGrader(build_directory)
+        if css.create(strsubmissionpath, strspecfilename, strtemplatecodepath, strmodel, strport):
+            css.gradeMetaData(0.90)
+            print(f"")
+            print(f"[OK] Meta data grading completed successfully")
+        else:
+            print(f"")
+            print(f"  [ERROR] Failed to initialize grader")
+            print(f"")
+            print(f"  Check that these paths exist:")
+            print(f"    - Submission: {strsubmissionpath}")
+            print(f"    - Rubric:     {strspecfilename}")
+            print(f"    - Template:   {strtemplatecodepath}")
+            print(f"")
 # end grade_submission_meta_data()
 
 #----------------------------------------

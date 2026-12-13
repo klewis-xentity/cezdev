@@ -8,6 +8,10 @@ import glob
 import os
 import logging
 import json
+import csv
+import io
+import tempfile
+import shutil
 
 #--------------------------------------------------------
 # initializes a global logger for the application
@@ -257,154 +261,388 @@ def split_text(text, max_chars=8000):
 # name: is_compilable()
 # desc: determines if the javafiles in a given path are compilable
 #----------------------------------------------------------------------
-def is_compilable(directory, results_json="none"):
-    should_write_results = bool(results_json) and str(results_json).lower() != "none"
+def _set_results_json_object(results_json_object, results):
+    if isinstance(results_json_object, dict):
+        results_json_object.clear()
+        results_json_object.update(results)
+    elif isinstance(results_json_object, (str, os.PathLike)):
+        writeJSONToFilename(os.fspath(results_json_object), results)
+
+
+def _compile_java(source_files, build_dir, results, working_directory):
+    command = ["javac", "-d", build_dir, *source_files]
+    results["compile"]["command"] = " ".join(command)
+    compile_result = subprocess.run(
+        command,
+        cwd=working_directory,
+        capture_output=True,
+        text=True,
+        timeout=300
+    )
+    results["compile"]["return_code"] = compile_result.returncode
+    results["compile"]["stdout"] = compile_result.stdout
+    results["compile"]["stderr"] = compile_result.stderr
+    results["compile"]["success"] = compile_result.returncode == 0
+    return compile_result
+
+
+def _empty_build_directory(srcdirectory, outdirectory):
+    srcdirectory = os.path.abspath(srcdirectory)
+    outdirectory = os.path.abspath(outdirectory)
+    if os.path.dirname(outdirectory) == outdirectory:
+        raise ValueError(f"Refusing to empty filesystem root: {outdirectory}")
+    if os.path.normcase(srcdirectory) == os.path.normcase(outdirectory):
+        raise ValueError(
+            "Compilation output directory cannot be the source directory"
+        )
+
+    os.makedirs(outdirectory, exist_ok=True)
+    for entry in os.scandir(outdirectory):
+        if entry.is_dir(follow_symlinks=False):
+            shutil.rmtree(entry.path)
+        else:
+            os.unlink(entry.path)
+    return outdirectory
+
+
+def compile(srcdirectory, outdirectory, resultsJSON, exclude_files=()) -> bool:
     results = {
         "compile": {
-            "command": "javac *.java",
+            "command": "",
             "success": False,
             "return_code": None,
             "stdout": "",
-            "stderr": ""
+            "stderr": "",
+            "build_directory": ""
         },
         "errors": []
     }
 
     try:
-        # Compile all Java files in the specified directory
-        result = subprocess.run(
-            ["javac", "*.java"],
-            cwd=directory,
-            shell=True,
-            stderr=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            text=True
+        srcdirectory = os.path.abspath(srcdirectory)
+        outdirectory = os.path.abspath(outdirectory)
+        excluded_names = {os.path.normcase(name) for name in exclude_files}
+        source_files = sorted(
+            path for path in glob.glob(os.path.join(srcdirectory, "*.java"))
+            if os.path.normcase(os.path.basename(path)) not in excluded_names
         )
-
-        results["compile"]["return_code"] = result.returncode
-        results["compile"]["stdout"] = result.stdout
-        results["compile"]["stderr"] = result.stderr
-        results["compile"]["success"] = result.returncode == 0
-
-        # Check if there was an error in compiling
-        if result.returncode != 0:
-            print("Compilation failed with error:")
-            print(result.stderr)
-            if result.stderr:
-                results["errors"].append(result.stderr)
-            if should_write_results:
-                writeJSONToFilename(results_json, results)
+        if not source_files:
+            results["errors"].append(
+                f"No Java source files found in {srcdirectory}"
+            )
+            _set_results_json_object(resultsJSON, results)
             return False
 
-        # the file are compilable
-        if should_write_results:
-            writeJSONToFilename(results_json, results)
-        print("Compilation was successfull!")
-        return True
-
-    except Exception as e:
+        outdirectory = _empty_build_directory(srcdirectory, outdirectory)
+        results["compile"]["build_directory"] = outdirectory
+        compile_result = _compile_java(
+            source_files, outdirectory, results, srcdirectory
+        )
+        if compile_result.returncode != 0 and compile_result.stderr:
+            results["errors"].append(compile_result.stderr)
+        _set_results_json_object(resultsJSON, results)
+        return compile_result.returncode == 0
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
         results["errors"].append(str(e))
-        if should_write_results:
-            writeJSONToFilename(results_json, results)
-        print(f"An unexpected error occurred: {e}")
+        _set_results_json_object(resultsJSON, results)
         return False
-# end is_compilable()
+# end compile()
 
 
-#----------------------------------------------------------------------
-# name: is_testable()
-# desc: compiles java files and runs a test suite class
-#----------------------------------------------------------------------
-def is_testable(sutdir_java, testsuite_java, results_json):
+def test(strsrcdir, stroutdir, resultsJSON, test_class=None):
     results = {
         "compile": {
-            "command": "javac -d build *.java",
+            "command": "",
             "success": False,
             "return_code": None,
             "stdout": "",
-            "stderr": ""
+            "stderr": "",
+            "build_directory": ""
         },
         "test": {
             "command": "",
             "success": False,
             "return_code": None,
             "results_csv": "",
-            "errors_txt": ""
+            "errors_txt": "",
+            "cases": [],
+            "passed": 0,
+            "failed": 0,
+            "skipped": 0,
+            "pending": 0
         },
         "errors": []
     }
 
     try:
-        build_dir = os.path.join(sutdir_java, "build")
-        os.makedirs(build_dir, exist_ok=True)
-
-        compile_result = subprocess.run(
-            "javac -d build *.java",
-            cwd=sutdir_java,
-            shell=True,
-            stderr=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            text=True
+        strsrcdir = os.path.abspath(strsrcdir)
+        stroutdir = os.path.abspath(stroutdir)
+        test_sources = sorted(
+            glob.glob(os.path.join(strsrcdir, "*.java"))
         )
+        if not test_sources:
+            results["errors"].append(
+                f"No Java test source files found in {strsrcdir}"
+            )
+            _set_results_json_object(resultsJSON, results)
+            return results
+        if not os.path.isdir(stroutdir):
+            results["errors"].append(
+                f"Compiled output directory not found: {stroutdir}"
+            )
+            _set_results_json_object(resultsJSON, results)
+            return results
 
+        command = [
+            "javac",
+            "-cp",
+            stroutdir,
+            "-d",
+            stroutdir,
+            *test_sources
+        ]
+        results["compile"]["command"] = " ".join(command)
+        results["compile"]["build_directory"] = stroutdir
+        compile_result = subprocess.run(
+            command,
+            cwd=strsrcdir,
+            capture_output=True,
+            text=True,
+            timeout=300
+        )
         results["compile"]["return_code"] = compile_result.returncode
         results["compile"]["stdout"] = compile_result.stdout
         results["compile"]["stderr"] = compile_result.stderr
         results["compile"]["success"] = compile_result.returncode == 0
-
         if compile_result.returncode != 0:
-            print("Compilation failed with error:")
-            print(compile_result.stderr)
             if compile_result.stderr:
                 results["errors"].append(compile_result.stderr)
-            writeJSONToFilename(results_json, results)
+            _set_results_json_object(resultsJSON, results)
+            return results
+
+        classes = []
+        for source_file in test_sources:
+            with open(source_file, "r", encoding="utf-8") as infile:
+                source = infile.read()
+            if not re.search(r"\bstatic\s+void\s+main\s*\(", source):
+                continue
+            package_match = re.search(
+                r"^\s*package\s+([\w.]+)\s*;", source, re.MULTILINE
+            )
+            class_name = os.path.splitext(os.path.basename(source_file))[0]
+            classes.append(
+                f"{package_match.group(1)}.{class_name}"
+                if package_match else class_name
+            )
+
+        if test_class is not None:
+            classes = [class_name for class_name in classes if class_name == test_class]
+            if not classes:
+                results["errors"].append(
+                    f"Java test entry point not found: {test_class} in {strsrcdir}"
+                )
+                _set_results_json_object(resultsJSON, results)
+                return results
+
+        if not classes:
+            results["errors"].append(
+                f"No Java test entry point found in {strsrcdir}"
+            )
+            _set_results_json_object(resultsJSON, results)
+            return results
+
+        results["test"]["results_csv"] = ""
+        results["test"]["errors_txt"] = ""
+        commands = []
+        return_codes = []
+        cases = []
+        for class_name in classes:
+            command = ["java", "-cp", stroutdir, class_name]
+            commands.append(" ".join(command))
+            test_result = subprocess.run(
+                command,
+                cwd=strsrcdir,
+                capture_output=True,
+                text=True,
+                timeout=300
+            )
+            return_codes.append(test_result.returncode)
+            if test_result.stdout:
+                results["test"]["results_csv"] += test_result.stdout
+                cases.extend(list(csv.DictReader(io.StringIO(test_result.stdout))))
+            if test_result.stderr:
+                results["test"]["errors_txt"] += test_result.stderr
+                if test_result.returncode != 0:
+                    results["errors"].append(test_result.stderr)
+
+        results["test"]["command"] = "; ".join(commands)
+        results["test"]["return_code"] = (
+            max(return_codes) if return_codes else None
+        )
+        results["test"]["cases"] = cases
+        results["test"]["passed"] = sum(
+            row.get("status", "").lower() == "pass" for row in cases
+        )
+        results["test"]["skipped"] = sum(
+            row.get("status", "").lower() == "skip" for row in cases
+        )
+        results["test"]["pending"] = sum(
+            row.get("status", "").lower() == "pending" for row in cases
+        )
+        results["test"]["failed"] = (
+            len(cases) - results["test"]["passed"] -
+            results["test"]["skipped"] - results["test"]["pending"]
+        )
+        results["test"]["success"] = (
+            all(return_code == 0 for return_code in return_codes) and
+            bool(cases) and
+            results["test"]["failed"] == 0 and
+            results["test"]["pending"] == 0
+        )
+        _set_results_json_object(resultsJSON, results)
+        return results
+    except (OSError, subprocess.SubprocessError) as e:
+        results["errors"].append(str(e))
+        _set_results_json_object(resultsJSON, results)
+        return results
+# end test()
+
+
+def is_compilable(
+    directory,
+    results_json_object=None,
+    additional_source_files=None,
+    build_directory=None
+):
+    if not additional_source_files and build_directory:
+        return compile(directory, build_directory, results_json_object)
+
+    results = {
+        "compile": {
+            "command": "",
+            "success": False,
+            "return_code": None,
+            "stdout": "",
+            "stderr": "",
+            "build_directory": ""
+        },
+        "errors": []
+    }
+
+    try:
+        source_files = sorted(glob.glob(os.path.join(directory, "*.java")))
+        excluded_sources = {
+            os.path.basename(os.path.abspath(source_file))
+            for source_file in additional_source_files or []
+        }
+        source_files = [
+            source_file
+            for source_file in source_files
+            if os.path.basename(source_file) not in excluded_sources
+        ]
+        source_files.extend(
+            os.path.abspath(source_file)
+            for source_file in additional_source_files or []
+        )
+        if not source_files:
+            results["errors"].append(f"No Java source files found in {directory}")
+            _set_results_json_object(results_json_object, results)
             return False
 
-        testsuite_class = os.path.splitext(os.path.basename(testsuite_java))[0]
-        run_command = f"java -cp build {testsuite_class} > results.csv 2> errors.txt"
-        results["test"]["command"] = run_command
+        if build_directory:
+            build_directory = os.path.abspath(build_directory)
+            os.makedirs(build_directory, exist_ok=True)
+            results["compile"]["build_directory"] = build_directory
+            compile_result = _compile_java(
+                source_files, build_directory, results, directory
+            )
+        else:
+            with tempfile.TemporaryDirectory(
+                prefix="llmautograder-compile-"
+            ) as build_directory:
+                results["compile"]["build_directory"] = build_directory
+                compile_result = _compile_java(
+                    source_files, build_directory, results, directory
+                )
 
+        success = compile_result.returncode == 0
+        if not success and compile_result.stderr:
+            results["errors"].append(compile_result.stderr)
+        _set_results_json_object(results_json_object, results)
+        return success
+    except (OSError, subprocess.SubprocessError) as e:
+        results["errors"].append(str(e))
+        _set_results_json_object(results_json_object, results)
+        return False
+# end is_compilable()
+
+
+#----------------------------------------------------------------------
+# name: is_testable()
+# desc: runs an already-compiled test suite class
+#----------------------------------------------------------------------
+def is_testable(sutdir_java, testsuite_java, results_json_object=None):
+    results = results_json_object if isinstance(results_json_object, dict) else {}
+    if "compile" not in results:
+        results["compile"] = {}
+    if "errors" not in results:
+        results["errors"] = []
+    results["test"] = {
+            "command": "",
+            "success": False,
+            "return_code": None,
+            "results_csv": "",
+            "errors_txt": "",
+            "cases": [],
+            "passed": 0,
+            "failed": 0
+        }
+
+    try:
+        testsuite_java = os.path.abspath(testsuite_java)
+        if not os.path.isfile(testsuite_java):
+            results["errors"].append(f"Test suite not found: {testsuite_java}")
+            return False
+
+        build_directory = results["compile"].get("build_directory")
+        if not build_directory or not os.path.isdir(build_directory):
+            results["errors"].append(
+                "Test suite has not been compiled; call is_compilable first"
+            )
+            return False
+
+        testsuite_class = os.path.splitext(
+            os.path.basename(testsuite_java)
+        )[0]
+        command = ["java", "-cp", build_directory, testsuite_class]
+        results["test"]["command"] = " ".join(command)
         test_result = subprocess.run(
-            run_command,
+            command,
             cwd=sutdir_java,
-            shell=True,
-            stderr=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            text=True
+            capture_output=True,
+            text=True,
+            timeout=300
         )
 
         results["test"]["return_code"] = test_result.returncode
-        results["test"]["success"] = test_result.returncode == 0
-
-        results_csv_path = os.path.join(sutdir_java, "results.csv")
-        errors_txt_path = os.path.join(sutdir_java, "errors.txt")
-
-        if os.path.exists(results_csv_path):
-            with open(results_csv_path, "r") as infile:
-                results["test"]["results_csv"] = infile.read()
-
-        if os.path.exists(errors_txt_path):
-            with open(errors_txt_path, "r") as infile:
-                results["test"]["errors_txt"] = infile.read()
-
-        if test_result.returncode != 0:
-            print("Test suite execution failed. Check errors.txt for details.")
-            if results["test"]["errors_txt"]:
-                results["errors"].append(results["test"]["errors_txt"])
-            elif test_result.stderr:
-                results["errors"].append(test_result.stderr)
-
-            writeJSONToFilename(results_json, results)
-            return False
-
-        writeJSONToFilename(results_json, results)
-        print("Compilation and test suite execution succeeded.")
-        return True
-
-    except Exception as e:
+        results["test"]["results_csv"] = test_result.stdout
+        results["test"]["errors_txt"] = test_result.stderr
+        rows = list(csv.DictReader(io.StringIO(test_result.stdout)))
+        results["test"]["cases"] = rows
+        results["test"]["passed"] = sum(
+            row.get("status", "").lower() == "pass" for row in rows
+        )
+        results["test"]["failed"] = len(rows) - results["test"]["passed"]
+        results["test"]["success"] = (
+            test_result.returncode == 0 and
+            bool(rows) and
+            results["test"]["failed"] == 0
+        )
+        if not results["test"]["success"] and test_result.stderr:
+            results["errors"].append(test_result.stderr)
+        return results["test"]["success"]
+    except (OSError, subprocess.SubprocessError) as e:
         results["errors"].append(str(e))
-        writeJSONToFilename(results_json, results)
-        print(f"An unexpected error occurred: {e}")
         return False
 # end is_testable()
 

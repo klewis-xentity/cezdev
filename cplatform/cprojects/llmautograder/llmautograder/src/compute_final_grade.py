@@ -43,15 +43,17 @@ def format_table(rows, headers):
 # desc: defines the codeevaluator - evaluates the assignment submissions
 #------------------------------------------------------------------------------
 class CFinalSubmissionGrader:
-    def __init__(self):
+    def __init__(self, create_output=True):
         self.m_jsonsubmission = None 
         self.m_jsonrubric = None # stores a detail object of the rubic for evaluating the assignment 
         self.m_submissionnumber = -1
         self.m_stroutputpathfile = os.path.dirname(os.path.dirname(__file__))
         self.m_strdatapath = f"{self.m_stroutputpathfile}/data" 
-        os.makedirs(f"{self.m_strdatapath}/compute_final_grade", exist_ok=True)
+        if create_output:
+            os.makedirs(f"{self.m_strdatapath}/compute_final_grade", exist_ok=True)
         self.m_stroutputpathfile = f"{self.m_strdatapath}/compute_final_grade/m_grades.json"
-        print(f"[Setup] Output grades file: {self.m_stroutputpathfile}")
+        if create_output:
+            print(f"[Setup] Output grades file: {self.m_stroutputpathfile}")
     # end __init__()   
         
     def create(self, strgradedsubmissionfilename, strrubicfilname):   
@@ -113,6 +115,16 @@ class CFinalSubmissionGrader:
         print(f"[Criteria]   '{criteria_name}' (sum/average) score = {sumCriteria:.4f}")
         return sum 
     # end computeScoreForCriteria()
+
+    def computeCriterionGrade(self, criteria_name, criteria):
+        score = self.computeScoreForCriteria(
+            criteria["questions"], criteria_name, criteria["op"]
+        )
+        if criteria["op"] == "or" and self.m_jsonsubmission["metadata"]["compilable"] == 0.0:
+            score = 0.49
+        if self.m_jsonsubmission["metadata"]["complete"] == 0.0:
+            return 0.30
+        return score
 
     #-------------------------------------------------------------------------------
     # name: computeScoreForCriteria_Or()
@@ -332,16 +344,7 @@ class CFinalSubmissionGrader:
         jsonrubic = self.m_jsonrubric
         print()
         for criteria_name, criteria in jsonrubic.items():
-            question_indices = criteria["questions"] 
-            evaluation_op = criteria["op"]
-            score = self.computeScoreForCriteria(question_indices, criteria_name, evaluation_op)
-            if(evaluation_op == "or" and self.m_jsonsubmission["metadata"]["compilable"] == 0.0):
-                score = 0.49
-            # end if
-            if(self.m_jsonsubmission["metadata"]["complete"] == 0.0):
-                criteria["grade"] = 0.30 * 100 # if the submission is not complete or similar to template give a score of 30
-            else:
-                criteria["grade"] = score * 100
+            criteria["grade"] = self.computeCriterionGrade(criteria_name, criteria) * 100
             criteria["compilable"] = self.m_jsonsubmission["metadata"]["compilable"] 
             criteria["complete"] = self.m_jsonsubmission["metadata"]["complete"] 
             criteria["similarity_percentage"] = self.m_jsonsubmission["metadata"]["similarity_percentage"] 

@@ -1,4 +1,5 @@
 import io
+from contextlib import redirect_stdout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -13,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "src" / "c3dclassessdk_py"))
 
+import grade_submission
 from grade_submission import CSubmissionGrader
 from c3dclasses.csystem.cai.cllm.cllm import CSimpleOllama
 
@@ -24,6 +26,212 @@ def stream_response(*chunks):
 
 
 class GradeStreamingTests(unittest.TestCase):
+    def test_simulation_suite_output_updates_cached_submission(self):
+        for compilable in (True, False):
+            with self.subTest(compilable=compilable), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                data = root / "data"
+                suite = data / "test_suite"
+                suite.mkdir(parents=True)
+                (suite / "SimulationTestSuite.java").write_text(
+                    "public class SimulationTestSuite {\n"
+                    " public static void main(String[] args) {\n"
+                    '  System.out.println("test_id,status");\n'
+                    '  System.out.println("T01,pass");\n'
+                    '  System.out.println("T02,skip");\n'
+                    '  System.out.println("F01,pending");\n'
+                    '  System.err.println("test details");\n'
+                    " }\n"
+                    "}\n", encoding="utf-8"
+                )
+                (suite / "OtherTest.java").write_text(
+                    "public class OtherTest { public static void main(String[] args) {"
+                    ' System.out.println("unexpected"); } }', encoding="utf-8"
+                )
+                submission = root / "submission"
+                submission.mkdir()
+                template = root / "template"
+                template.mkdir()
+                source = "public class Hello {}" if compilable else "public class Hello { invalid }"
+                for directory in (submission, template):
+                    (directory / "Hello.java").write_text(source, encoding="utf-8")
+                (submission / "SimulationTestSuite.java").write_text(
+                    "this outdated suite cannot compile", encoding="utf-8"
+                )
+                output_file = root / "submission.json"
+                grader = CSubmissionGrader()
+                grader.m_strsubmissionpath = str(submission)
+                grader.m_strtemplatepath = str(template)
+                grader.m_strjsonsubmissionfilename = str(output_file)
+                grader.m_jsonsubmission = {
+                    "metadata": {"test_results": "old"},
+                    "filenames": {"hello.java": [1], "simulationtestsuite.java": [1]},
+                    "machine_feedback": {"hello.java": "cached", "simulationtestsuite.java": "cached"},
+                }
+                output = io.StringIO()
+                with patch.object(grade_submission, "get_data_directory", return_value=str(data)), \
+                     patch.object(grade_submission, "writeTextToFilename"), \
+                     redirect_stdout(output):
+                    self.assertTrue(grader.gradeSubmissionSummary())
+                messages = output.getvalue()
+                stages = [
+                    "Starting compilation...",
+                    f"Compilation finished: {'PASSED' if compilable else 'FAILED'}",
+                    "Starting testing...",
+                    f"Testing finished: {'PENDING REVIEW' if compilable else 'INCOMPLETE'}",
+                ]
+                positions = [messages.index(stage) for stage in stages]
+                self.assertEqual(positions, sorted(positions))
+                self.assertIn("Passed: 1, Failed: 0, Skipped: 1, Pending: 1", messages)
+                self.assertNotIn("T01,pass", messages)
+                self.assertNotIn("test details", messages)
+                if not compilable:
+                    self.assertIn("Compiler diagnostics:", messages)
+                    self.assertIn("submission compilation failed", messages.lower())
+                results = json.loads(output_file.read_text(encoding="utf-8"))["metadata"]["test_results"]
+                self.assertEqual(results["compile"]["success"], compilable)
+                self.assertEqual(
+                    results["test"]["results_csv"].splitlines(),
+                    ["test_id,status", "T01,pass", "T02,skip", "F01,pending"],
+                )
+                self.assertEqual(results["test"]["errors_txt"].strip(), "test details")
+                self.assertEqual(results["test"]["passed"], 1)
+                self.assertEqual(results["test"]["skipped"], 1)
+                self.assertEqual(results["test"]["pending"], 1)
+                self.assertEqual(results["test"]["failed"], 0)
+                self.assertFalse(results["test"]["success"])
+                if not compilable:
+                    self.assertTrue(any("incomplete build" in error for error in results["errors"]))
+
+    def test_missing_simulation_suite_is_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            grader = CSubmissionGrader()
+            output = io.StringIO()
+            with patch.object(grade_submission, "get_data_directory", return_value=tmp), \
+                 patch.object(grade_submission, "compile", return_value=True), \
+                 redirect_stdout(output):
+                grader.evaluateJavaSubmission()
+            self.assertTrue(any("source file not found" in error for error in grader.m_testresults["errors"]))
+            self.assertIn("Testing finished: NOT RUN", output.getvalue())
+            self.assertIn("source file not found", output.getvalue())
+
+    def test_progress_is_printed_before_compile_and_test(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            suite = Path(tmp) / "test_suite"
+            suite.mkdir()
+            (suite / "SimulationTestSuite.java").touch()
+            output = io.StringIO()
+
+            def compile_submission(source, build, results, exclude_files=()):
+                self.assertIn("Starting compilation...", output.getvalue())
+                results["compile"] = {"stdout": "compiler message", "stderr": ""}
+                return True
+
+            def run_tests(source, build, results, test_class=None):
+                self.assertIn("Compilation finished: PASSED", output.getvalue())
+                self.assertIn("Starting testing...", output.getvalue())
+                results["test"] = {
+                    "return_code": 1, "failed": 1, "success": False,
+                    "results_csv": "T01,fail\n", "errors_txt": "failure detail",
+                }
+                results["errors"] = ["failure detail"]
+
+            grader = CSubmissionGrader()
+            with patch.object(grade_submission, "get_data_directory", return_value=tmp), \
+                 patch.object(grade_submission, "compile", side_effect=compile_submission), \
+                 patch.object(grade_submission, "test", side_effect=run_tests), \
+                 redirect_stdout(output):
+                grader.evaluateJavaSubmission()
+            self.assertIn("compiler message", output.getvalue())
+            self.assertIn("Testing finished: FAILED", output.getvalue())
+            self.assertNotIn("T01,fail", output.getvalue())
+            self.assertNotIn("failure detail", output.getvalue())
+            self.assertEqual(grader.m_testresults["test"]["errors_txt"], "failure detail")
+
+    def test_direct_java_evaluations_clean_up_each_build_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = []
+
+            def compile_submission(source, output, results, exclude_files=()):
+                self.assertTrue(Path(output).is_dir())
+                paths.append(output)
+                return False
+
+            grader = CSubmissionGrader()
+            with patch.object(grade_submission, "get_data_directory", return_value=tmp), \
+                 patch.object(grade_submission, "compile", side_effect=compile_submission):
+                self.assertFalse(grader.evaluateJavaSubmission())
+                self.assertFalse(grader.evaluateJavaSubmission())
+
+            self.assertEqual(len(set(paths)), 2)
+            self.assertTrue(all(not Path(path).exists() for path in paths))
+
+    def test_build_path_is_printed_and_saved_for_each_grading_mode(self):
+        cases = [
+            ("grade_submission", False, True),
+            ("grade_submission", True, False),
+            ("grade_submission_meta_data", False, True),
+        ]
+        for mode, cached, compilable in cases:
+            with self.subTest(mode=mode, cached=cached):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    data = root / "data"
+                    data.mkdir()
+                    submission = root / "1"
+                    submission.mkdir()
+                    template = root / "template"
+                    template.mkdir()
+                    for directory in (submission, template):
+                        (directory / "Hello.java").write_text(
+                            "public class Hello {}", encoding="utf-8"
+                        )
+                    rubric = root / "rubric.txt"
+                    rubric.write_text("Question\n", encoding="utf-8")
+                    output_file = root / "grade_submission" / "1.json"
+                    if cached:
+                        output_file.parent.mkdir()
+                        output_file.write_text(json.dumps({
+                            "metadata": {"build_directory": "old"},
+                            "filenames": {"hello.java": [1]},
+                            "machine_feedback": {"hello.java": "cached"},
+                        }), encoding="utf-8")
+                    paths = []
+
+                    def compile_submission(source, output, results, exclude_files=()):
+                        self.assertTrue(Path(output).is_dir())
+                        paths.append(output)
+                        results["compile"] = {"success": compilable}
+                        return compilable
+
+                    output = io.StringIO()
+                    with patch.object(grade_submission, "get_data_directory", return_value=str(data)), \
+                         patch.object(grade_submission, "compile", side_effect=compile_submission), \
+                         patch.object(grade_submission, "test"), \
+                         patch.object(grade_submission, "writeTextToFilename"), \
+                         patch.object(grade_submission, "CLLM") as llm_class, \
+                         redirect_stdout(output):
+                        llm = llm_class.return_value
+                        llm.getPromptResponse.side_effect = ["ok", "answer", "feedback"]
+                        llm.parseJSON.return_value = ["yes - all - excellent"]
+                        getattr(grade_submission, mode)(
+                            str(submission), str(rubric), str(template)
+                        )
+
+                    self.assertEqual(len(paths), 1)
+                    build_path = Path(paths[0])
+                    self.assertEqual(build_path.parent, data)
+                    self.assertIn(f"  Build path:      {build_path}", output.getvalue())
+                    self.assertIn(
+                        f"  Test suite path: {data / 'test_suite' / 'SimulationTestSuite.java'}",
+                        output.getvalue(),
+                    )
+                    self.assertEqual(
+                        json.loads(output_file.read_text(encoding="utf-8"))["metadata"]["build_directory"],
+                        str(build_path),
+                    )
+                    self.assertFalse(build_path.exists())
+
     def test_grader_streams_and_assembles_each_response(self):
         responses = [
             stream_response({"response": "o", "done": False}, {"response": "k", "done": True}),

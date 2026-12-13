@@ -63,6 +63,21 @@ python analyze_grades.py ./data/grades.csv ./data/grades_distribution ./data/gra
 
 This command will read grades from `./data/grades.csv`, save histogram plots with filenames starting with `./data/grades_distribution`, and save rank correlation analysis plots with filenames starting with `./data/grades_rank_correlation`.
 
+### Java submission builds
+
+The submission grader prints its temporary build path at startup and records it as `metadata.build_directory` in the submission JSON. The build directory is removed when grading finishes.
+
+The grader prints the path to `data/test_suite/SimulationTestSuite.java`, runs it, and saves its standard output, standard error, and parsed results under `metadata.test_results`. If submission compilation fails, results may reflect an incomplete build. Pending manual rubric items are reported separately from failed tests.
+Compilation and testing progress and summaries are also printed to the console; detailed test output remains in the submission JSON.
+
+### C2 assessment
+
+Run `python src\grade_submission_c2.py 1` from the project directory. C2 reads `data\grade_submission\1.json`, the corresponding Java submission, the existing rubric questions and weighted marking rubric, and the test results recorded in the initial assessment. It does not call the LLM or rerun student code. The result is `data\grade_submission_c2\1.json`; per-submission input, verification, decision, and result histories are appended as JSONL files in the same directory.
+
+The existing rubric's aggregation rules determine the initial criterion scores. Free-text feedback is retained but marked inconclusive. Legacy assessments and test results do not contain source, rubric, question, or test-suite hashes, so their provenance is explicitly unverified and their scores are retained with unresolved flags. Matching hashes do not authenticate evidence.
+
+Optional `--test-weights <file.json>` supplies explicit mappings, for example `{"program_correctness": {"T01": 12.5, "T02": 12.5}}`. The test weights for each mapped criterion must sum to its rubric weight times 100. Deterministic rescoring requires complete, unambiguous pass/fail results and matching `metadata.provenance` and `metadata.test_results.provenance` records containing `submission_id`, `source_hash`, `rubric_hash`, `questions_hash`, and `test_suite_hash`. The current hashes appear in the C2 result; they cannot establish when a legacy assessment was made.
+
 ## Files
 
 - `analyze_grades.py`: Main script file.
