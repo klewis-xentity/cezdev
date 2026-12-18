@@ -1,3 +1,14 @@
+Start multiple SLURM Ollama jobs from a Windows command prompt:
+
+ollama.serve.bat 11434:96G 11435:48G
+
+Each pair is LOCAL_PORT:SLURM_SYSTEM_MEMORY (not GPU memory). Each job
+requests any GPU, 8 CPUs, and 2 hours. A separate window shows each job's
+status and tunnel; launching a window does not mean the job is ready.
+Stop the tracked jobs using:
+
+ollama.stop.bat 11434 11435
+
 connect to the ollama server:
 
 step 1 - ssh into node 4

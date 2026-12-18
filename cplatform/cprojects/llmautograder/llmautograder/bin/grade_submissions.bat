@@ -1,6 +1,6 @@
 ::-------------------------------------------------------------------------------------------------------
 :: Name: grade_submissions.bat
-:: Usage: grade_submissions <ids_filename> [meta] [port] [model]
+:: Usage: grade_submissions <ids_filename> [--output-dir directory] [meta] [port] [model]
 :: Output: Grades every submission id listed in the ids file by calling grade_submission.bat for each id.
 :: Example: grade_submissions submission_ids_test.txt
 ::          grade_submissions submission_ids_test.txt 11435
@@ -13,6 +13,13 @@
 @echo off
 setlocal EnableExtensions EnableDelayedExpansion
 
+set "outputdir="
+if "%~2"=="--output-dir" if "%~3"=="" goto missing_outputdir
+if "%~2"=="--output-dir" (
+    set "outputdir=%~3"
+    shift /2
+    shift /2
+)
 set "idsfilename=%~1"
 set "meta=%~2"
 set "port=%~3"
@@ -37,7 +44,7 @@ set "idfilepath=%idsdirpath%\%idsfilename%"
 
 :: Check if a file was provided as an argument
 if "%idsfilename%"=="" (
-    echo Usage: %~nx0 ^<ids_filename^> [meta] [port] [model]
+    echo Usage: %~nx0 ^<ids_filename^> [--output-dir directory] [meta] [port] [model]
     echo Please specify the name of the submission IDs file.
     echo [INFO] Choose an existing file under "%idsdirpath%"
     exit /b 1
@@ -73,10 +80,10 @@ for /F "usebackq eol=# tokens=* delims=" %%i in ("%idfilepath%") do (
     echo ------------------------------------------------------------
     echo   [!total!] Grading submission ID %%i
     echo ------------------------------------------------------------
-    if "%meta%"=="meta" (
-        call "%~dp0grade_submission.bat" %%i meta "%port%" "%model%"
+    if defined outputdir (
+        call "%~dp0grade_submission.bat" %%i --output-dir "%outputdir%" "%meta%" "%port%" "%model%"
     ) else (
-        call "%~dp0grade_submission.bat" %%i "" "%port%" "%model%"
+        call "%~dp0grade_submission.bat" %%i "%meta%" "%port%" "%model%"
     )
     if errorlevel 1 (
         set /a failed+=1
@@ -98,3 +105,8 @@ echo   Failed:          !failed!
 if not "!failedids!"=="" echo   Failed IDs:     !failedids!
 echo ============================================================
 endlocal
+exit /b
+
+:missing_outputdir
+echo [ERROR] --output-dir requires a directory.
+exit /b 1

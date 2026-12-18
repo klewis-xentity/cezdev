@@ -2,7 +2,7 @@
 
 # -------------------------------------------------------------------------------------------------------
 # Name: grade_submissions.sh
-# Usage: ./grade_submissions.sh <submission_ids_filename> [meta] [port] [model]
+# Usage: ./grade_submissions.sh <submission_ids_filename> [--output-dir directory] [meta] [port] [model]
 # Output: Grades every submission id listed in the ids file by calling grade_submission.sh for each id.
 # Example: ./grade_submissions.sh submission_ids_test.txt
 #          ./grade_submissions.sh submission_ids_test.txt 11435
@@ -14,8 +14,20 @@
 
 # Ensure at least one argument is provided
 if [ $# -lt 1 ]; then
-  echo "Usage: $0 <submission_ids_filename> [meta] [port] [model]"
+  echo "Usage: $0 <submission_ids_filename> [--output-dir directory] [meta] [port] [model]"
   exit 1
+fi
+
+output_dir=""
+if [ "${2:-}" = "--output-dir" ]; then
+  if [ -z "${3:-}" ]; then
+    echo "[ERROR] --output-dir requires a directory."
+    exit 1
+  fi
+  output_dir="$3"
+  submission_ids_filename="$1"
+  shift 3
+  set -- "$submission_ids_filename" "$@"
 fi
 
 submission_ids_filename="$1"
@@ -89,10 +101,10 @@ while IFS= read -r submission_id || [ -n "$submission_id" ]; do
   echo "------------------------------------------------------------"
   echo "  [$total] Grading submission ID $submission_id"
   echo "------------------------------------------------------------"
-  if [ "$meta_flag" = "meta" ]; then
-    "$BASEDIR/grade_submission.sh" "$submission_id" meta "$port" "$model"
+  if [ -n "$output_dir" ]; then
+    "$BASEDIR/grade_submission.sh" "$submission_id" --output-dir "$output_dir" "$meta_flag" "$port" "$model"
   else
-    "$BASEDIR/grade_submission.sh" "$submission_id" "" "$port" "$model"
+    "$BASEDIR/grade_submission.sh" "$submission_id" "$meta_flag" "$port" "$model"
   fi
 
   if [ $? -eq 0 ]; then

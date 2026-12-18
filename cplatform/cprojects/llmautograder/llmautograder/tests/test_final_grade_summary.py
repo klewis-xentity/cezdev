@@ -35,6 +35,36 @@ class FinalGradeTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             return calculate_grade_summary(self.submission, self.rubric)
 
+    def test_custom_output_directory_creates_and_reuses_submission_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rubric = root / "questions.txt"
+            rubric.write_text("Question\n", encoding="utf-8")
+            output = root / "custom output" / "nested"
+            grader = grade_submission.CSubmissionGrader()
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertTrue(grader.create(str(root / "1"), str(rubric), output_dir=str(output)))
+            self.assertEqual(Path(grader.m_strjsonsubmissionfilename), output / "1.json")
+            self.assertTrue(output.is_dir())
+            cached = {"metadata": {"complete": 1}}
+            (output / "1.json").write_text(json.dumps(cached), encoding="utf-8")
+            grader = grade_submission.CSubmissionGrader()
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertTrue(grader.create(str(root / "1"), str(rubric), output_dir=str(output)))
+            self.assertEqual(grader.m_jsonsubmission, cached)
+
+    def test_grading_modes_forward_custom_output_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for mode in (grade_submission.grade_submission, grade_submission.grade_submission_meta_data):
+                with self.subTest(mode=mode.__name__), \
+                     patch.object(grade_submission, "get_data_directory", return_value=tmp), \
+                     patch.object(grade_submission, "CSubmissionGrader") as grader_class, \
+                     contextlib.redirect_stdout(io.StringIO()):
+                    mode("submission", "rubric", "template", "model", "11435", "custom output")
+                    grader_class.return_value.create.assert_called_once_with(
+                        "submission", "rubric", "template", "model", "11435", "custom output"
+                    )
+
     def test_numeric_letter_and_weighted_scores(self):
         result = self.summary()
         correctness = result["criteria"]["correctness"]

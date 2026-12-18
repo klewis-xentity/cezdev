@@ -2,7 +2,7 @@
 
 # -------------------------------------------------------------------------------------------------------
 # Name: grade_submission.sh
-# Usage: grade_submission.sh <submission_id> [meta] [port] [model]
+# Usage: grade_submission.sh <submission_id> [--output-dir directory] [meta] [port] [model]
 # Output: Outputs grading results to a JSON file in the data/grade_submission/<submission_id>/ directory.
 # Example: grade_submission.sh 2
 #          grade_submission.sh 2 11435
@@ -13,8 +13,20 @@
 # -------------------------------------------------------------------------------------------------------
 
 if [ -z "${1:-}" ]; then
-  echo "Usage: $0 <submission_id> [meta] [port] [model]"
+  echo "Usage: $0 <submission_id> [--output-dir directory] [meta] [port] [model]"
   exit 1
+fi
+
+output_dir=""
+if [ "${2:-}" = "--output-dir" ]; then
+  if [ -z "${3:-}" ]; then
+    echo "[ERROR] --output-dir requires a directory."
+    exit 1
+  fi
+  output_dir="$3"
+  submission_id="$1"
+  shift 3
+  set -- "$submission_id" "$@"
 fi
 
 submission_id="$1"
@@ -88,12 +100,16 @@ fi
 
 if [ "$meta" = "meta" ]; then
   echo "Mode: Meta Data Grading"
-  echo
-  "$PYTHON_CMD" "$AUTOGRADER_DIR/src/grade_submission.py" grade_submission_meta_data "$submissions_path" "$rubric_path" "$template_code_path" "$model" "$port"
+  grade_mode="grade_submission_meta_data"
 else
   echo "Mode: Full Submission Grading"
-  echo
-  "$PYTHON_CMD" "$AUTOGRADER_DIR/src/grade_submission.py" grade_submission "$submissions_path" "$rubric_path" "$template_code_path" "$model" "$port"
+  grade_mode="grade_submission"
+fi
+echo
+if [ -n "$output_dir" ]; then
+  "$PYTHON_CMD" "$AUTOGRADER_DIR/src/grade_submission.py" "$grade_mode" "$submissions_path" "$rubric_path" "$template_code_path" "$model" "$port" "$output_dir"
+else
+  "$PYTHON_CMD" "$AUTOGRADER_DIR/src/grade_submission.py" "$grade_mode" "$submissions_path" "$rubric_path" "$template_code_path" "$model" "$port"
 fi
 
 grade_exit_code=$?

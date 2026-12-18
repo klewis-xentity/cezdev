@@ -304,7 +304,7 @@ class CSubmissionGrader:
         return compilable
     # end evaluateJavaSubmission()
     
-    def create(self, strsubmissionpath, strspecfilename, strtemplatepath="", strmodel="llama3.1", strport="11434"):
+    def create(self, strsubmissionpath, strspecfilename, strtemplatepath="", strmodel="llama3.1", strport="11434", output_dir=None):
         try:     
             # make some directories to store the rubic input artifacts in
             strhomepath = os.path.dirname(strspecfilename) 
@@ -313,7 +313,7 @@ class CSubmissionGrader:
             # end if
             
             # make sure the homepath exist
-            strhomepath = f"{strhomepath}/{self.m_strprogramname}"  
+            strhomepath = output_dir if output_dir else os.path.join(strhomepath, self.m_strprogramname)
             strsubmissionname = os.path.basename(strsubmissionpath)  # Get the filename with the extension
             strdirname = os.path.splitext(strsubmissionname)[0]  # Remove the extension
             strsubmissioncachepath = f"{strhomepath}"
@@ -343,6 +343,7 @@ class CSubmissionGrader:
             print(f"  Template:   {os.path.basename(strtemplatepath)}")
             print(f"  Model:      {self.m_strmodel}")
             print(f"  Ollama Port: {strport}")
+            print(f"  Grading JSON: {self.m_strjsonsubmissionfilename}")
             return True
         # end try
         except Exception as e:
@@ -852,7 +853,7 @@ class CSubmissionGrader:
 # desc: grade summaries for a submission file
 # usage: python.exe .\CSubmissionGrader\CSubmissionGrader.py grade submissionspath specification.txt templatecodepath
 #----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-def grade_submission(strsubmissionpath, strspecfilename, strtemplatecodepath, strmodel="llama3.1", port="11434"):
+def grade_submission(strsubmissionpath, strspecfilename, strtemplatecodepath, strmodel="llama3.1", port="11434", output_dir=None):
     try:
         strport = normalize_ollama_port(port)
     except ValueError as e:
@@ -870,7 +871,10 @@ def grade_submission(strsubmissionpath, strspecfilename, strtemplatecodepath, st
         print(f"  Ollama port:     {strport}")
         print(f"")
         css = CSubmissionGrader(build_directory)
-        if css.create(strsubmissionpath, strspecfilename, strtemplatecodepath, strmodel, strport):
+        create_args = (strsubmissionpath, strspecfilename, strtemplatecodepath, strmodel, strport)
+        if output_dir:
+            create_args += (output_dir,)
+        if css.create(*create_args):
             success = css.grade()
             if success:
                 print(f"")
@@ -892,7 +896,7 @@ def grade_submission(strsubmissionpath, strspecfilename, strtemplatecodepath, st
 # desc: grade summaries for a submission file
 # usage: python.exe .\CSubmissionGrader\CSubmissionGrader.py grade submissionspath specification.txt templatecodepath
 #----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-def grade_submission_meta_data(strsubmissionpath, strspecfilename, strtemplatecodepath, strmodel="llama3.1", port="11434"):
+def grade_submission_meta_data(strsubmissionpath, strspecfilename, strtemplatecodepath, strmodel="llama3.1", port="11434", output_dir=None):
     try:
         strport = normalize_ollama_port(port)
     except ValueError as e:
@@ -910,7 +914,10 @@ def grade_submission_meta_data(strsubmissionpath, strspecfilename, strtemplateco
         print(f"  Ollama port:     {strport}")
         print(f"")
         css = CSubmissionGrader(build_directory)
-        if css.create(strsubmissionpath, strspecfilename, strtemplatecodepath, strmodel, strport):
+        create_args = (strsubmissionpath, strspecfilename, strtemplatecodepath, strmodel, strport)
+        if output_dir:
+            create_args += (output_dir,)
+        if css.create(*create_args):
             if css.gradeMetaData(0.90):
                 print(f"")
                 print(f"[OK] Meta data grading completed successfully")
@@ -940,7 +947,7 @@ if __name__ == "__main__":
             print(
                 "Usage: grade_submission.py "
                 "<grade_submission|grade_submission_meta_data> "
-                "<submission_path> <rubric_path> <template_code_path> [model] [port]"
+                "<submission_path> <rubric_path> <template_code_path> [model] [port] [output_dir]"
             )
             sys.exit(1)
         commands[sys.argv[1]](*sys.argv[2:])

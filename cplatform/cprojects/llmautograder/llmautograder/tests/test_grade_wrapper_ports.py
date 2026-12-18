@@ -33,9 +33,9 @@ class GradeWrapperPortTests(unittest.TestCase):
 
         fake_bin = root / "fake_bin"
         fake_bin.mkdir()
-        (fake_bin / "pythonx.bat").write_text("@echo off\necho PYTHON_ARGS %*\n")
+        (fake_bin / "pythonx.bat").write_text("@echo off\necho PYTHON_ARGS %*\necho OUTPUT_ARG=[%~8]\n")
         fake_python = fake_bin / "pythonx"
-        fake_python.write_text('#!/bin/sh\nprintf "PYTHON_ARGS %s\\n" "$*"\n')
+        fake_python.write_text('#!/bin/sh\nprintf "PYTHON_ARGS %s\\nOUTPUT_ARG=[%s]\\n" "$*" "${8-}"\n')
         fake_python.chmod(0o755)
         self.env = os.environ.copy()
         self.env.pop("OLLAMA_PORT", None)
@@ -86,6 +86,26 @@ class GradeWrapperPortTests(unittest.TestCase):
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Too many arguments", result.stdout)
+
+        for args in (
+            ["--output-dir", str(self.bin / "output dir")],
+            ["--output-dir", str(self.bin / "output dir"), "meta", "11435", "llama3.2:3b"],
+        ):
+            result = subprocess.run(
+                runner + [str(self.bin / command), argument] + args,
+                env=self.env, capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(
+                result.stdout.count("OUTPUT_ARG=[" + str(self.bin / "output dir") + "]"),
+                2 if command.startswith("grade_submissions.") else 1,
+            )
+        result = subprocess.run(
+            runner + [str(self.bin / command), argument, "--output-dir"],
+            env=self.env, capture_output=True, text=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("--output-dir requires a directory", result.stdout)
 
     @unittest.skipUnless(os.name == "nt", "Windows batch wrappers")
     def test_batch_wrappers(self):

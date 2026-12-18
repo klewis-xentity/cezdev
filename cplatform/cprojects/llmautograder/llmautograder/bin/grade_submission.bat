@@ -1,6 +1,6 @@
 ::-------------------------------------------------------------------------------------------------------
 :: Name: grade_submission.bat
-:: Usage: grade_submission <submission_id> [meta] [port] [model]
+:: Usage: grade_submission <submission_id> [--output-dir directory] [meta] [port] [model]
 :: Output: Outputs the grading results to a JSON file in the data/grade_submission/<submission_id>/ directory.
 :: Example: grade_submission 2
 ::          grade_submission 2 11435
@@ -13,6 +13,13 @@
 @echo off
 setlocal EnableExtensions
 
+set "outputdir="
+if "%~2"=="--output-dir" if "%~3"=="" goto missing_outputdir
+if "%~2"=="--output-dir" (
+    set "outputdir=%~3"
+    shift /2
+    shift /2
+)
 set "submissionid=%~1"
 set "meta=%~2"
 set "port=%~3"
@@ -35,7 +42,7 @@ for %%i in ("%~dp0..") do set cautograderdirpath=%%~fi
 set "sdkpath=%cautograderdirpath%\src\c3dclassessdk_py"
 
 if "%submissionid%"=="" (
-    echo Usage: %~nx0 ^<submission_id^> [meta] [port] [model]
+    echo Usage: %~nx0 ^<submission_id^> [--output-dir directory] [meta] [port] [model]
     exit /b 1
 )
 
@@ -79,12 +86,16 @@ set "commonparams=%submissionspath% %rubricpath% %templatecodepath%"
 :: Check if the 'meta' parameter is provided
 if "%meta%"=="meta" (
     echo Mode: Meta Data Grading
-    echo.
-    %pythoncmd% "%cautograderdirpath%\src\grade_submission.py" grade_submission_meta_data "%submissionspath%" "%rubricpath%" "%templatecodepath%" "%model%" "%port%"
+    set "grademode=grade_submission_meta_data"
 ) else (
     echo Mode: Full Submission Grading
-    echo.
-    %pythoncmd% "%cautograderdirpath%\src\grade_submission.py" grade_submission "%submissionspath%" "%rubricpath%" "%templatecodepath%" "%model%" "%port%"
+    set "grademode=grade_submission"
+)
+echo.
+if defined outputdir (
+    %pythoncmd% "%cautograderdirpath%\src\grade_submission.py" %grademode% "%submissionspath%" "%rubricpath%" "%templatecodepath%" "%model%" "%port%" "%outputdir%"
+) else (
+    %pythoncmd% "%cautograderdirpath%\src\grade_submission.py" %grademode% "%submissionspath%" "%rubricpath%" "%templatecodepath%" "%model%" "%port%"
 )
 
 set "GRADE_EXIT_CODE=%ERRORLEVEL%"
@@ -94,3 +105,7 @@ echo ============================================================
 echo   GRADING COMPLETE
 echo ============================================================
 exit /b %GRADE_EXIT_CODE%
+
+:missing_outputdir
+echo [ERROR] --output-dir requires a directory.
+exit /b 1

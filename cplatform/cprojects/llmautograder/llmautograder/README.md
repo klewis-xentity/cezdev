@@ -72,6 +72,34 @@ Compilation and testing progress and summaries are also printed to the console; 
 
 After successful grading, `data\grade_submission\<submission_id>.json` contains `final_grade`: each criterion's numeric grade, letter grade, weight, and weighted numeric contribution, followed by the overall weighted numeric and letter grades. These use `data\rubic\markingRubric\rubric.json` and the existing final-grade calculation. Incomplete grading does not produce a final grade. Running `compute_final_grade.py` also updates this field in its input submission file.
 
+To put grading JSON and its cache in another directory, place `--output-dir` immediately after the submission ID or IDs filename:
+
+```bat
+bin\grade_submission.bat 1 --output-dir "C:\grading results"
+bin\grade_submissions.bat ids.txt --output-dir "C:\grading results" meta 11435 llama3.1
+```
+
+The directory is created if needed, and contains `<submission_id>.json` for each submission. Relative paths are resolved from the current directory. The shell wrappers accept the same option. C2 still reads its default assessment directory.
+
+On Windows, launch multiple independent model evaluations in separate windows:
+
+```bat
+bin\grade_submission_by_port_model.bat 1 11434:qwen2.5:32b 11435:llama3.1
+```
+
+Each port/model uses its own cache and results under `data\grade_submission_<port>_<model>\<submission_id>.json`; characters such as `:` and `/` in model names become `_` in directory names. Conflicting directory names are rejected. The launcher reports window creation, not grading completion; check each window for errors.
+
+After all evaluations complete, average their final grades:
+
+```bat
+python src\grade_submission_c3.py 1 11434:qwen2.5:32b 11435:llama3.1
+bin\grade_submission_c3.bat 1 11434:qwen2.5:32b 11435:llama3.1
+```
+
+The result is `data\grade_submission_c3\1.json`. `machine_grades` contains one object per `port:model`, preserving its original `final_grade`; `average_machine_grade` contains arithmetic averages and letters calculated from the averaged numeric grades. Missing or invalid grades and mismatched criteria or weights are errors. This command reads completed results; it does not start grading.
+
+Human grades come from `data\grades.json`, matched by submission ID and grader ID. Human `correctness` corresponds to machine `program_correctness`. Each criterion error is the absolute difference between the machine average and the average of available human scores; overall error is the absolute difference between the weighted overall averages. Individual human criterion letters are preserved; computed overall and average letters use the machine grading scale. Missing human grades or criteria are marked `incomplete` with a reason and `NA` for unavailable overall grades and errors.
+
 The submission JSON also records `processing.total_seconds` and per-file durations in seconds, with file statuses indicating new or cached work. `assessment_details` records the model, configured URL, and assessment duration for each newly graded file or chunk; cached legacy results with unknown details use null values. The configured URL is the requested endpoint and may differ from an Ollama fallback address. The total includes the connection check, compilation, testing, and grading, but excludes initialization and final file writes.
 
 ### C2 assessment
