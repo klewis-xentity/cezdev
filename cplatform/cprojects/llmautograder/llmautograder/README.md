@@ -134,6 +134,16 @@ The existing rubric's aggregation rules determine the initial criterion scores. 
 
 Optional `--test-weights <file.json>` supplies explicit mappings, for example `{"program_correctness": {"T01": 12.5, "T02": 12.5}}`. The test weights for each mapped criterion must sum to its rubric weight times 100. Deterministic rescoring requires complete, unambiguous pass/fail results and matching `metadata.provenance` and `metadata.test_results.provenance` records containing `submission_id`, `source_hash`, `rubric_hash`, `questions_hash`, and `test_suite_hash`. The current hashes appear in the C2 result; they cannot establish when a legacy assessment was made.
 
+### C4 interactive review
+
+Run `python src\grade_submission_c4.py 1 11434:qwen2.5:32b` from the project directory, with the local Ollama server running. The arguments are the submission number and `PORT:MODEL`. C4 asks the model each question in `data\rubric_questions.txt` for each top-level Java file in the submission. It displays the answer, reasons, source excerpts, and the list and count of instances; review whether the existence judgment and quantity are correct, then whether each instance supports the answer. Respond with `y` or `n`. A warning marks excerpts that do not exactly match the file; all model claims still require human review.
+
+On Windows, the same command is available through `bin\grade_submission_c4.bat 1 11434:qwen2.5:32b`.
+
+Completed reviews and Boolean responses are saved after each question in `data\grade_submission_c4\<submission_id>.json`, separate from C3 grades. Restart the same command to resume an interrupted review. C4 rejects existing reviews if the source, rubric questions, model, or port changed; move the old result aside before starting a new review. An interruption during a question discards only that question's unfinished responses.
+
+For each answer and instance, C4 displays and saves the 1-based starting line of an exact evidence excerpt in `line_number`. If the excerpt is absent or occurs on multiple lines, `line_number` is null; `matching_line_numbers` lists all possible starting lines. Existing reviews gain these fields when resumed, after the source and other inputs are verified.
+
 ## Files
 
 - `analyze_grades.py`: Main script file.

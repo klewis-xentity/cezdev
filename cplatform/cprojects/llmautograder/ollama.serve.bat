@@ -1,7 +1,13 @@
-:: Usage: specify one or more PORT:MEMORY pairs (MEMORY is SLURM system RAM).
-:: Start the jobs, then stop them by listing their ports:
-:: ollama.serve.bat 11434:96G 11435:48G
-:: ollama.stop.bat 11434 11435
+:: Usage: ollama.serve.bat PORT:MEMORY [PORT:MEMORY ...]
+:: MEMORY is SLURM system RAM, not GPU memory. Use a unique port from 1024 to 65535.
+::
+:: Usage Examples:
+::   ollama.serve.bat 11434:32G
+::   ollama.serve.bat 11434:96G 11435:48G
+::   ollama.serve.bat 11434:32G 11435:48G 11436:96G
+::
+:: Stop the jobs by listing their ports:
+::   ollama.stop.bat 11434 11435
 
 @echo off
 setlocal EnableExtensions EnableDelayedExpansion
